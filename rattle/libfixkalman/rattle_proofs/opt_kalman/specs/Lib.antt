@@ -1,0 +1,19 @@
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.fk_fix16.specs use fix16_add_z, fix16_min_z, round_q16_z
+from RattleGenerated.Prelude use ℤ, ◌*ℤ◌, ◌+ℤ◌
+
+abbrev pub fix16_min_spec : ℤ
+fix16_min_spec = fix16_min_z
+
+abbrev pub fix16_add_spec : ℤ → ℤ → ℤ
+fix16_add_spec = fix16_add_z
+
+abbrev pub dot1_spec : ℤ → ℤ → ℤ
+dot1_spec a0 b0 = round_q16_z (a0 *ℤ b0)
+
+abbrev pub dot2_spec : ℤ → ℤ → ℤ → ℤ → ℤ
+dot2_spec a0 a1 b0 b1 = round_q16_z (wrapped 64 (a0 *ℤ b0 +ℤ a1 *ℤ b1))
+
+abbrev pub dot3_spec : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ
+dot3_spec a0 a1 a2 b0 b1 b2 =
+    round_q16_z (wrapped 64 (wrapped 64 (a0 *ℤ b0 +ℤ a1 *ℤ b1) +ℤ a2 *ℤ b2))

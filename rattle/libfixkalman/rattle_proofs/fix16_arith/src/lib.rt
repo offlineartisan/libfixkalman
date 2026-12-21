@@ -1,0 +1,241 @@
+//! Proved total Q16.16 fixed-point arithmetic matching `PetteriAimonen/libfixmath`
+//! (`9318ccd`) and `fa16_dot` (`a8d583e`) with exact rounding and overflow detection.
+#![targets("x86_64-linux")]
+
+pub const FIX16_MAXIMUM: i32 = 2147483647;
+pub const FIX16_MINIMUM: i32 = -2147483647;
+pub const FIX16_OVERFLOW: i32 = -2147483648;
+pub const FIX16_ONE: i32 = 65536;
+
+const FIX16_LIMIT_MIN: i64 = -140737488355328;
+const FIX16_LIMIT_MAX: i64 = 140737488355327;
+
+#[inline]
+#[total]
+pub fn fix16_add(a: i32, b: i32) -> i32
+    ensures exact { result ≡ specs.fix16_add_z a b }
+{
+    let (sum, ovf) = a.overflowing_add(b);
+    if ovf {
+        FIX16_OVERFLOW
+    } else {
+        sum
+    }
+}
+
+#[inline]
+#[total]
+pub fn fix16_sub(a: i32, b: i32) -> i32
+    ensures exact { result ≡ specs.fix16_sub_z a b }
+{
+    let (diff, ovf) = a.overflowing_sub(b);
+    if ovf {
+        FIX16_OVERFLOW
+    } else {
+        diff
+    }
+}
+
+#[inline]
+#[total]
+pub fn round_i64_q16(sum: i64) -> i32
+    ensures exact { result ≡ specs.round_q16_z sum }
+{
+    let hi_u: u64 = (sum >> 47).wrapping_add(1).cast_unsigned();
+    if hi_u > 1 {
+        return FIX16_OVERFLOW;
+    }
+    let adj: i64 = if sum < 0 { sum - 1 } else { sum };
+    let rounded: i64 = (adj + 32768) >> 16;
+    ((rounded.cast_unsigned() & 0xFFFFFFFF) as u32).cast_signed()
+}
+
+#[total]
+pub fn fix16_mul(a: i32, b: i32) -> i32
+    ensures exact { result ≡ specs.round_q16_z (a *ℤ b) }
+{
+    let product: i64 = (a as i64) * (b as i64);
+    round_i64_q16(product)
+}
+
+#[total]
+pub fn fix16_div(a: i32, b: i32) -> i32
+    ensures zero_div { b ≡ pos 0 → result ≡ specs.fix16_min_z }
+{
+    if b == 0 {
+        return FIX16_MINIMUM;
+    }
+
+    let mut remainder: u32 = a.unsigned_abs();
+    let mut divider: u32 = b.unsigned_abs();
+    let mut quotient: u32 = 0;
+    // rem_bits = bit_pos + 1, so bit_pos = 17 corresponds to rem_bits = 18.
+    let mut rem_bits: u32 = 18;
+
+    if (divider & 0xFFF00000) != 0 {
+        let shifted_div: u32 = (divider >> 17) + 1;
+        quotient = remainder / shifted_div;
+        let tmp: u64 = ((quotient as u64) * (divider as u64)) >> 17;
+        remainder = remainder.wrapping_sub((tmp & 0xFFFFFFFF) as u32);
+    }
+
+    'div_shift: while (divider & 0xF) == 0 && rem_bits >= 5 {
+        divider >>= 4;
+        rem_bits -= 4;
+    }
+
+    'div_main: while remainder != 0 && rem_bits > 0 {
+        let bp: u32 = rem_bits - 1;
+        let lz: u32 = remainder.leading_zeros();
+        let shift: u32 = if lz > bp { bp } else { lz };
+        remainder = remainder.wrapping_shl(shift);
+        let bp_after: u32 = bp - shift;
+
+        let q: u32 = remainder / divider;
+        remainder = remainder % divider;
+        quotient = quotient.wrapping_add(q.wrapping_shl(bp_after));
+
+        let mask: u32 = !(0xFFFFFFFFu32 >> bp_after);
+        if (q & mask) != 0 {
+            return FIX16_OVERFLOW;
+        }
+
+        remainder = remainder.wrapping_shl(1);
+        rem_bits = bp_after;
+    }
+
+    quotient = quotient.wrapping_add(1);
+    let mut res: i32 = (quotient >> 1) as i32;
+
+    let neg_sign: bool = (a < 0) != (b < 0);
+    if neg_sign {
+        if res == FIX16_MINIMUM {
+            return FIX16_OVERFLOW;
+        }
+        res = res.wrapping_neg();
+    }
+
+    res
+}
+
+#[total]
+pub fn fix16_sqrt(in_value: i32) -> i32
+    ensures zero { in_value ≡ pos 0 → result ≡ pos 0 }
+{
+    let neg: bool = in_value < 0;
+    let mut num: u32 = in_value.unsigned_abs();
+    let mut result: u32 = 0;
+    let mut bit: u32 = if (num & 0xFFF00000) != 0 {
+        1u32 << 30
+    } else {
+        1u32 << 18
+    };
+
+    'sqrt_init: while bit > num {
+        bit >>= 2;
+    }
+
+    for n in 0..2usize {
+        'sqrt_step: while bit != 0 {
+            let trial: u32 = result.wrapping_add(bit);
+            if num >= trial {
+                num = num.wrapping_sub(trial);
+                result = (result >> 1).wrapping_add(bit);
+            } else {
+                result >>= 1;
+            }
+            bit >>= 2;
+        }
+
+        if n == 0 {
+            if num > 65535 {
+                num = num.wrapping_sub(result);
+                num = num.wrapping_shl(16).wrapping_sub(0x8000);
+                result = result.wrapping_shl(16).wrapping_add(0x8000);
+            } else {
+                num = num.wrapping_shl(16);
+                result = result.wrapping_shl(16);
+            }
+            bit = 1u32 << 14;
+        }
+    }
+
+    if num > result {
+        result = result.wrapping_add(1);
+    }
+
+    let r_i32: i32 = result.cast_signed();
+    if neg {
+        r_i32.wrapping_neg()
+    } else {
+        r_i32
+    }
+}
+
+#[total]
+pub fn fa16_dot_contiguous(a: &[i32], b: &[i32], n: usize) -> i32
+    requires len_a { n ≤ length a.now }
+    requires len_b { n ≤ length b.now }
+    ensures exact { result ≡ specs.round_q16_z (specs.dot_wrap_z a.now b.now n) }
+{
+    let mut sum: i64 = 0;
+    let mut i: usize = 0;
+    'dot: while i < n {
+        let va: i32 = a[i];
+        let vb: i32 = b[i];
+        let prod: i64 = (va as i64) * (vb as i64);
+        sum = sum.wrapping_add(prod);
+        i += 1;
+    }
+    round_i64_q16(sum)
+}
+
+#[total]
+pub fn fa16_dot_strided(
+    a: &[i32],
+    a_off: usize,
+    a_stride: usize,
+    b: &[i32],
+    b_off: usize,
+    b_stride: usize,
+    n: usize,
+) -> i32
+    requires bounds_a { n ≡ 0 ⊎ a_off + (n - 1) * a_stride < length a.now }
+    requires bounds_b { n ≡ 0 ⊎ b_off + (n - 1) * b_stride < length b.now }
+    requires stride_a_fit { n * a_stride ≤ 64 }
+    requires stride_b_fit { n * b_stride ≤ 64 }
+    requires off_a_fit { a_off ≤ 64 }
+    requires off_b_fit { b_off ≤ 64 }
+{
+    let mut sum: i64 = 0;
+    let mut i: usize = 0;
+    'sdot: while i < n {
+        let ia: usize = a_off + i * a_stride;
+        let ib: usize = b_off + i * b_stride;
+        let va: i32 = a[ia];
+        let vb: i32 = b[ib];
+        let prod: i64 = (va as i64) * (vb as i64);
+        sum = sum.wrapping_add(prod);
+        i += 1;
+    }
+    round_i64_q16(sum)
+}
+
+#[test]
+fn test_fix16_basics() {
+    assert_eq!(fix16_add(65536, 32768), 98304);
+    assert_eq!(fix16_add(FIX16_MAXIMUM, 1), FIX16_OVERFLOW);
+    assert_eq!(fix16_sub(65536, 98304), -32768);
+    assert_eq!(fix16_mul(65536, 32768), 32768);
+    assert_eq!(fix16_mul(-32768, 32768), -16384);
+    assert_eq!(fix16_div(65536, 0), FIX16_MINIMUM);
+    assert_eq!(fix16_div(65536, 65536), 65536);
+    assert_eq!(fix16_div(65536, 196608), 21845);
+    assert_eq!(fix16_sqrt(0), 0);
+    assert_eq!(fix16_sqrt(65536), 65536);
+    assert_eq!(fix16_sqrt(262144), 131072);
+    assert_eq!(fix16_sqrt(-262144), -131072);
+    let a = [65536, 32768, -65536];
+    let b = [65536, 65536, 32768];
+    assert_eq!(fa16_dot_contiguous(&a, &b, 3), 65536);
+}

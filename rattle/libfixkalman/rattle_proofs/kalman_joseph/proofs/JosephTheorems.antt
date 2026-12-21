@@ -1,0 +1,265 @@
+-- Zero-axiom Formal Algebraic Theorems for Joseph-Form Kalman Filter Covariance:
+--   1. Arbitrary-dimension (n, m : ℕ) Joseph-form Symmetry Preservation:
+--        `joseph_symmetric_general`
+--   2. Arbitrary-dimension (n, m : ℕ) Joseph-form Exact Quadratic-Form Decomposition:
+--        `joseph_quad_form_identity_general`
+--   3. Arbitrary-dimension (n, m : ℕ) Joseph-form PSD Preservation:
+--        `joseph_psd_general`
+--   4. Arbitrary-dimension (n : ℕ) Prediction Covariance Symmetry & PSD Preservation:
+--        `predict_cov_symmetric_general`, `predict_cov_psd_general`
+--   5. Concrete 3x1 & 2x1 instantiations proved via ZRing reflection:
+--        `joseph_symmetric_3x1`, `joseph_psd_3x1`, `joseph_symmetric_2x1`, `joseph_psd_2x1`
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lemmas.ZRing use to_rat_inj, z_to_rat
+from Rattle.fk_kalman.specs use
+    IsPsdZ, IsSymmetricZ, MatZ, VecZ, congruence_z, joseph_cov_z, mat_add_z, mat_id_z, mat_mul_z,
+    mat_sub_z, mat_trans_z, mat_vec_z, predict_cov_z, quad_form_z, sum_z
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- Part 1: Finite-Sum Ring Lemmas over ℤ (discharged via ZRing reflection)
+-- ============================================================================
+
+pub sum_z_ext : (n : ℕ) (f g : ℕ → ℤ)
+    → ((k : ℕ) → k < n → f k ≡ g k)
+    → sum_z n f ≡ sum_z n g
+sum_z_ext zero _ _ _ = refl
+sum_z_ext (suc n) f g eq =
+    let ih = sum_z_ext n f g (λ k lt. eq k omega) in
+    let last = eq n omega in
+    λ i. ih i +ℤ last i
+
+pub sum_z_zero : (n : ℕ) → sum_z n (λ _. pos 0) ≡ pos 0
+sum_z_zero zero = refl
+sum_z_zero (suc n) =
+    let ih = sum_z_zero n in
+    ap (λ x. x +ℤ pos 0) ih ∙ to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub sum_z_add : (n : ℕ) (f g : ℕ → ℤ)
+    → sum_z n (λ k. f k +ℤ g k) ≡ sum_z n f +ℤ sum_z n g
+sum_z_add zero _ _ = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+sum_z_add (suc n) f g =
+    let ih = sum_z_add n f g in
+    ap (λ x. x +ℤ (f n +ℤ g n)) ih
+    ∙ to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub sum_z_mul_l : (n : ℕ) (c : ℤ) (f : ℕ → ℤ)
+    → c *ℤ sum_z n f ≡ sum_z n (λ k. c *ℤ f k)
+sum_z_mul_l zero c _ = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+sum_z_mul_l (suc n) c f =
+    let ih = sum_z_mul_l n c f in
+    to_rat_inj (c *ℤ (sum_z n f +ℤ f n)) (c *ℤ sum_z n f +ℤ c *ℤ f n)
+        (simp z_to_rat (ring (reify atom) unfold alike in tt))
+    ∙ ap (λ x. x +ℤ c *ℤ f n) ih
+
+pub sum_z_mul_r : (n : ℕ) (f : ℕ → ℤ) (c : ℤ)
+    → sum_z n f *ℤ c ≡ sum_z n (λ k. f k *ℤ c)
+sum_z_mul_r zero _ c = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+sum_z_mul_r (suc n) f c =
+    let ih = sum_z_mul_r n f c in
+    to_rat_inj ((sum_z n f +ℤ f n) *ℤ c) (sum_z n f *ℤ c +ℤ f n *ℤ c)
+        (simp z_to_rat (ring (reify atom) unfold alike in tt))
+    ∙ ap (λ x. x +ℤ f n *ℤ c) ih
+
+pub sum_z_swap : (m n : ℕ) (f : ℕ → ℕ → ℤ)
+    → sum_z m (λ i. sum_z n (λ j. f i j)) ≡ sum_z n (λ j. sum_z m (λ i. f i j))
+sum_z_swap zero n _ = sym (sum_z_zero n)
+sum_z_swap (suc m) n f =
+    let ih = sum_z_swap m n f in
+    ap (λ x. x +ℤ sum_z n (λ j. f m j)) ih
+    ∙ sym (sum_z_add n (λ j. sum_z m (λ i. f i j)) (λ j. f m j))
+
+-- ============================================================================
+-- Part 2: Arbitrary-Dimension Congruence & Joseph-Form Symmetry Preservation
+-- ============================================================================
+
+pub congruence_symmetric_general : (n k : ℕ) (a m : MatZ)
+    → IsSymmetricZ k m
+    → IsSymmetricZ n (congruence_z k a m)
+congruence_symmetric_general n k a m m_sym i j _ _ =
+    let step1 : congruence_z k a m i j
+                ≡ sum_z k (λ b. sum_z k (λ c. (a i c *ℤ m c b) *ℤ a j b)) =
+        sum_z_ext k _ _ (λ b _. sum_z_mul_r k (λ c. a i c *ℤ m c b) (a j b)) in
+    let step2 : sum_z k (λ b. sum_z k (λ c. (a i c *ℤ m c b) *ℤ a j b))
+                ≡ sum_z k (λ c. sum_z k (λ b. (a i c *ℤ m c b) *ℤ a j b)) =
+        sum_z_swap k k (λ b c. (a i c *ℤ m c b) *ℤ a j b) in
+    let step3 : sum_z k (λ c. sum_z k (λ b. (a i c *ℤ m c b) *ℤ a j b))
+                ≡ sum_z k (λ c. sum_z k (λ b. (a j b *ℤ m b c) *ℤ a i c)) =
+        sum_z_ext k _ _ (λ c c_lt.
+            sum_z_ext k _ _ (λ b b_lt.
+                ap (λ x. (a i c *ℤ x) *ℤ a j b) (m_sym c b c_lt b_lt)
+                ∙ to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)))) in
+    let step4 : sum_z k (λ c. sum_z k (λ b. (a j b *ℤ m b c) *ℤ a i c))
+                ≡ congruence_z k a m j i =
+        sym (sum_z_ext k _ _ (λ c _. sum_z_mul_r k (λ b. a j b *ℤ m b c) (a i c))) in
+    step1 ∙ step2 ∙ step3 ∙ step4
+
+pub mat_add_symmetric_general : (n : ℕ) (x y : MatZ)
+    → IsSymmetricZ n x
+    → IsSymmetricZ n y
+    → IsSymmetricZ n (mat_add_z x y)
+mat_add_symmetric_general n x y xs ys i j i_lt j_lt =
+    λ t. xs i j i_lt j_lt t +ℤ ys i j i_lt j_lt t
+
+-- Headline Theorem 1: Joseph-form covariance update preserves exact symmetry for ANY n, m : ℕ!
+pub joseph_symmetric_general : (n m : ℕ) (p k h r : MatZ)
+    → IsSymmetricZ n p
+    → IsSymmetricZ m r
+    → IsSymmetricZ n (joseph_cov_z n m p k h r)
+joseph_symmetric_general n m p k h r p_sym r_sym =
+    let f = mat_sub_z mat_id_z (mat_mul_z m k h) in
+    mat_add_symmetric_general n (congruence_z n f p) (congruence_z m k r)
+        (congruence_symmetric_general n n f p p_sym)
+        (congruence_symmetric_general n m k r r_sym)
+
+-- Corollary: Prediction covariance P⁻ = A P Aᵀ + Q preserves symmetry for ANY n : ℕ!
+pub predict_cov_symmetric_general : (n : ℕ) (a p q : MatZ)
+    → IsSymmetricZ n p
+    → IsSymmetricZ n q
+    → IsSymmetricZ n (predict_cov_z n a p q)
+predict_cov_symmetric_general n a p q p_sym q_sym =
+    mat_add_symmetric_general n (congruence_z n a p) q
+        (congruence_symmetric_general n n a p p_sym)
+        q_sym
+
+-- ============================================================================
+-- Part 3: Arbitrary-Dimension Quadratic-Form Identity & PSD Preservation
+-- ============================================================================
+
+pub mat_add_quad_form_general : (n : ℕ) (x y : MatZ) (v : VecZ)
+    → quad_form_z n (mat_add_z x y) v ≡ quad_form_z n x v +ℤ quad_form_z n y v
+mat_add_quad_form_general n x y v =
+    let inner = sum_z_ext n _ _ (λ i _.
+        sum_z_ext n _ _ (λ j _.
+            to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)))
+        ∙ sum_z_add n (λ j. v i *ℤ (x i j *ℤ v j)) (λ j. v i *ℤ (y i j *ℤ v j))) in
+    inner ∙ sum_z_add n (λ i. sum_z n (λ j. v i *ℤ (x i j *ℤ v j)))
+                        (λ i. sum_z n (λ j. v i *ℤ (y i j *ℤ v j)))
+
+-- Key Congruence Quadratic-Form Identity:
+--   vᵀ (A M Aᵀ) v ≡ (Aᵀ v)ᵀ M (Aᵀ v)  for arbitrary dimensions n, k : ℕ!
+pub congruence_quad_form_general : (n k : ℕ) (a m : MatZ) (v : VecZ)
+    → quad_form_z n (congruence_z k a m) v
+      ≡ quad_form_z k m (mat_vec_z n (mat_trans_z a) v)
+congruence_quad_form_general n k a m v =
+    let expand_term : (i j : ℕ)
+        → v i *ℤ (congruence_z k a m i j *ℤ v j)
+          ≡ sum_z k (λ c. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))) =
+        λ i j.
+            ap (λ x. v i *ℤ x)
+                (sum_z_mul_r k (λ b. sum_z k (λ c. a i c *ℤ m c b) *ℤ a j b) (v j)
+                 ∙ sum_z_ext k _ _ (λ b _.
+                     to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+                     ∙ sum_z_mul_r k (λ c. a i c *ℤ m c b) (a j b *ℤ v j)))
+            ∙ sum_z_mul_l k (v i) (λ b. sum_z k (λ c. (a i c *ℤ m c b) *ℤ (a j b *ℤ v j)))
+            ∙ sum_z_ext k _ _ (λ b _.
+                sum_z_mul_l k (v i) (λ c. (a i c *ℤ m c b) *ℤ (a j b *ℤ v j))
+                ∙ sum_z_ext k _ _ (λ c _.
+                    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))))
+            ∙ sum_z_swap k k (λ b c. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))) in
+    let s1 : quad_form_z n (congruence_z k a m) v
+             ≡ sum_z n (λ i. sum_z n (λ j. sum_z k (λ c. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))))) =
+        sum_z_ext n _ _ (λ i _. sum_z_ext n _ _ (λ j _. expand_term i j)) in
+    let s2 : sum_z n (λ i. sum_z n (λ j. sum_z k (λ c. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))))
+             ≡ sum_z n (λ i. sum_z k (λ c. sum_z n (λ j. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))))) =
+        sum_z_ext n _ _ (λ i _. sum_z_swap n k (λ j c. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))) in
+    let s3 : sum_z n (λ i. sum_z k (λ c. sum_z n (λ j. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))))
+             ≡ sum_z k (λ c. sum_z n (λ i. sum_z n (λ j. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))))) =
+        sum_z_swap n k (λ i c. sum_z n (λ j. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))) in
+    let s4 : sum_z k (λ c. sum_z n (λ i. sum_z n (λ j. sum_z k (λ b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))))
+             ≡ sum_z k (λ c. sum_z n (λ i. sum_z k (λ b. sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))))) =
+        sum_z_ext k _ _ (λ c _.
+            sum_z_ext n _ _ (λ i _.
+                sum_z_swap n k (λ j b. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))) in
+    let s5 : sum_z k (λ c. sum_z n (λ i. sum_z k (λ b. sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))))
+             ≡ sum_z k (λ c. sum_z k (λ b. sum_z n (λ i. sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))))) =
+        sum_z_ext k _ _ (λ c _.
+            sum_z_swap n k (λ i b. sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))) in
+    let s6 : sum_z k (λ c. sum_z k (λ b. sum_z n (λ i. sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j))))))
+             ≡ quad_form_z k m (mat_vec_z n (mat_trans_z a) v) =
+        sum_z_ext k _ _ (λ c _.
+            sum_z_ext k _ _ (λ b _.
+                let inner_j : (i : ℕ)
+                    → sum_z n (λ j. (a i c *ℤ v i) *ℤ (m c b *ℤ (a j b *ℤ v j)))
+                      ≡ (a i c *ℤ v i) *ℤ (m c b *ℤ mat_vec_z n (mat_trans_z a) v b) =
+                    λ i.
+                        sym (sum_z_mul_l n (a i c *ℤ v i) (λ j. m c b *ℤ (a j b *ℤ v j)))
+                        ∙ ap (λ x. (a i c *ℤ v i) *ℤ x)
+                            (sym (sum_z_mul_l n (m c b) (λ j. a j b *ℤ v j))) in
+                sum_z_ext n _ _ (λ i _. inner_j i)
+                ∙ sym (sum_z_mul_r n (λ i. a i c *ℤ v i) (m c b *ℤ mat_vec_z n (mat_trans_z a) v b)))) in
+    s1 ∙ s2 ∙ s3 ∙ s4 ∙ s5 ∙ s6
+
+-- Headline Theorem 2: Exact Joseph-Form Quadratic-Form Decomposition for ANY n, m : ℕ!
+--   vᵀ P⁺ v ≡ ((I - K H)ᵀ v)ᵀ P ((I - K H)ᵀ v) + (Kᵀ v)ᵀ R (Kᵀ v)
+pub joseph_quad_form_identity_general : (n m : ℕ) (p k h r : MatZ) (v : VecZ)
+    → let f = mat_sub_z mat_id_z (mat_mul_z m k h) in
+      quad_form_z n (joseph_cov_z n m p k h r) v
+      ≡ quad_form_z n p (mat_vec_z n (mat_trans_z f) v)
+        +ℤ quad_form_z m r (mat_vec_z n (mat_trans_z k) v)
+joseph_quad_form_identity_general n m p k h r v =
+    let f = mat_sub_z mat_id_z (mat_mul_z m k h) in
+    let e_add = mat_add_quad_form_general n (congruence_z n f p) (congruence_z m k r) v in
+    let e_fp = congruence_quad_form_general n n f p v in
+    let e_kr = congruence_quad_form_general n m k r v in
+    e_add ∙ (λ i. e_fp i +ℤ e_kr i)
+
+z_add_nonneg : (a b : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ a +ℤ b
+z_add_nonneg _ _ ha hb = omega (integers, ha, hb)
+
+-- Headline Theorem 3: Joseph-form covariance update preserves PSD for ANY n, m : ℕ!
+pub joseph_psd_general : (n m : ℕ) (p k h r : MatZ)
+    → IsPsdZ n p
+    → IsPsdZ m r
+    → IsPsdZ n (joseph_cov_z n m p k h r)
+joseph_psd_general n m p k h r p_psd r_psd v =
+    let f = mat_sub_z mat_id_z (mat_mul_z m k h) in
+    let hp = p_psd (mat_vec_z n (mat_trans_z f) v) in
+    let hr = r_psd (mat_vec_z n (mat_trans_z k) v) in
+    let hsum = z_add_nonneg _ _ hp hr in
+    subst (λ x. pos 0 ≤ℤ x) (sym (joseph_quad_form_identity_general n m p k h r v)) hsum
+
+-- Corollary: Prediction covariance P⁻ = A P Aᵀ + Q preserves PSD for ANY n : ℕ!
+pub predict_cov_psd_general : (n : ℕ) (a p q : MatZ)
+    → IsPsdZ n p
+    → IsPsdZ n q
+    → IsPsdZ n (predict_cov_z n a p q)
+predict_cov_psd_general n a p q p_psd q_psd v =
+    let hp = p_psd (mat_vec_z n (mat_trans_z a) v) in
+    let hq = q_psd v in
+    let eq_c = congruence_quad_form_general n n a p v in
+    let eq_a = mat_add_quad_form_general n (congruence_z n a p) q v in
+    let hsum = z_add_nonneg _ _ hp hq in
+    subst (λ x. pos 0 ≤ℤ x) (sym (eq_a ∙ ap (λ y. y +ℤ quad_form_z n q v) eq_c)) hsum
+
+-- ============================================================================
+-- Part 4: Specialized 3x1 and 2x1 Instantiations (used by Scenarios 1-7)
+-- ============================================================================
+
+pub joseph_symmetric_3x1 : (p k h r : MatZ)
+    → IsSymmetricZ 3 p
+    → IsSymmetricZ 1 r
+    → IsSymmetricZ 3 (joseph_cov_z 3 1 p k h r)
+joseph_symmetric_3x1 = joseph_symmetric_general 3 1
+
+pub joseph_psd_3x1 : (p k h r : MatZ)
+    → IsPsdZ 3 p
+    → IsPsdZ 1 r
+    → IsPsdZ 3 (joseph_cov_z 3 1 p k h r)
+joseph_psd_3x1 = joseph_psd_general 3 1
+
+pub joseph_symmetric_2x1 : (p k h r : MatZ)
+    → IsSymmetricZ 2 p
+    → IsSymmetricZ 1 r
+    → IsSymmetricZ 2 (joseph_cov_z 2 1 p k h r)
+joseph_symmetric_2x1 = joseph_symmetric_general 2 1
+
+pub joseph_psd_2x1 : (p k h r : MatZ)
+    → IsPsdZ 2 p
+    → IsPsdZ 1 r
+    → IsPsdZ 2 (joseph_cov_z 2 1 p k h r)
+joseph_psd_2x1 = joseph_psd_general 2 1

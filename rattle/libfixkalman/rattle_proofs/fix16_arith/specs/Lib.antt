@@ -1,0 +1,46 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use is_below, shifted_right, wrapped
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, not, pos, true, ℤ, ◌&&◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌||◌
+from RattleIntegers.Integer use negsuc
+from native.List use get_or
+
+abbrev pub fix16_overflow_z : ℤ
+fix16_overflow_z = negsuc 2147483647
+
+abbrev pub fix16_min_z : ℤ
+fix16_min_z = negsuc 2147483646
+
+abbrev pub fix16_max_z : ℤ
+fix16_max_z = pos 2147483647
+
+abbrev pub fix16_limit_min_z : ℤ
+fix16_limit_min_z = negsuc 140737488355327
+
+abbrev pub fix16_limit_max_z : ℤ
+fix16_limit_max_z = pos 140737488355327
+
+abbrev pub out_of_i32 : ℤ → Bool
+out_of_i32 x = is_below x fix16_overflow_z || is_below fix16_max_z x
+
+abbrev pub fix16_add_z : ℤ → ℤ → ℤ
+fix16_add_z a b = cond (out_of_i32 (a +ℤ b)) fix16_overflow_z (a +ℤ b)
+
+abbrev pub fix16_sub_z : ℤ → ℤ → ℤ
+fix16_sub_z a b = cond (out_of_i32 (a -ℤ b)) fix16_overflow_z (a -ℤ b)
+
+abbrev pub round_q16_z : ℤ → ℤ
+round_q16_z sum =
+    cond (is_below sum fix16_limit_min_z || is_below fix16_limit_max_z sum)
+        fix16_overflow_z
+        (let adj = cond (is_below sum (pos 0)) (sum -ℤ pos 1) sum in
+         let rounded = shifted_right (adj +ℤ pos 32768) 16 in
+         cond (out_of_i32 rounded) fix16_overflow_z rounded)
+
+abbrev pub dot_wrap_z : List ℤ → List ℤ → ℕ → ℤ
+dot_wrap_z _ _ zero = pos 0
+dot_wrap_z a b (suc k) =
+    let prev = dot_wrap_z a b k in
+    let va = get_or a k (pos 0) in
+    let vb = get_or b k (pos 0) in
+    wrapped 64 (prev +ℤ va *ℤ vb)

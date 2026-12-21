@@ -1,0 +1,650 @@
+//! Proved total roofline-optimized unrolled register-resident 3x1 and 2x1
+//! Joseph-form Q16.16 Kalman block steppers with exact 0 LSB parity.
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_or };
+
+use core::num::MaybeNan;
+use fk_fix16::{
+    FIX16_MINIMUM, FIX16_ONE, FIX16_OVERFLOW, fix16_add, fix16_div, fix16_sqrt, fix16_sub,
+    round_i64_q16,
+};
+
+pub const FIXMATRIX_OVERFLOW: u8 = 0x01;
+pub const FIXMATRIX_SINGULAR: u8 = 0x08;
+pub const FIXMATRIX_NEGATIVE: u8 = 0x10;
+
+#[inline]
+#[total]
+pub fn dot1(a0: i32, b0: i32) -> i32
+    ensures exact { result ≡ specs.dot1_spec a0 b0 }
+{
+    round_i64_q16((a0 as i64) * (b0 as i64))
+}
+
+#[inline]
+#[total]
+pub fn dot2(a0: i32, a1: i32, b0: i32, b1: i32) -> i32
+    ensures exact { result ≡ specs.dot2_spec a0 a1 b0 b1 }
+{
+    let s0: i64 = (a0 as i64) * (b0 as i64);
+    let s1: i64 = s0.wrapping_add((a1 as i64) * (b1 as i64));
+    round_i64_q16(s1)
+}
+
+#[inline]
+#[total]
+pub fn dot3(a0: i32, a1: i32, a2: i32, b0: i32, b1: i32, b2: i32) -> i32
+    ensures exact { result ≡ specs.dot3_spec a0 a1 a2 b0 b1 b2 }
+{
+    let s0: i64 = (a0 as i64) * (b0 as i64);
+    let s1: i64 = s0.wrapping_add((a1 as i64) * (b1 as i64));
+    let s2: i64 = s1.wrapping_add((a2 as i64) * (b2 as i64));
+    round_i64_q16(s2)
+}
+
+/// Fast single-instruction 64-bit Q16.16 division when `|b| < 16.0` (no kick-start)
+/// and quotient fits in `31` bits, falling back to exact `fk_fix16::fix16_div` otherwise.
+#[inline]
+#[total]
+pub fn fix16_div_fast(a: i32, b: i32) -> i32
+    ensures zero_div { b ≡ pos 0 → result ≡ specs.fix16_min_spec }
+{
+    if b == 0 {
+        return FIX16_MINIMUM;
+    }
+    let rem: u64 = a.unsigned_abs() as u64;
+    let div: u64 = b.unsigned_abs() as u64;
+    if div < 1048576 && (rem << 17) < (div << 31) {
+        let q: u64 = (rem << 17) / div;
+        let r: i32 = ((q + 1) >> 1) as i32;
+        if (a < 0) != (b < 0) {
+            -r
+        } else {
+            r
+        }
+    } else {
+        fix16_div(a, b)
+    }
+}
+
+/// Hardware `vsqrtsd` oracle verified by exact integer certificate `(r-1)*r < N <= r*(r+1)`
+/// matching `libfixmath::fix16_sqrt` bit-for-bit on all nonnegative `s0: i32`.
+#[inline]
+#[total]
+pub fn fix16_sqrt_nonneg_fast(s0: i32) -> i32
+    requires nonneg { pos 0 ≤ℤ s0 }
+    ensures zero { s0 ≡ pos 0 → result ≡ pos 0 }
+{
+    if s0 == 0 {
+        return 0;
+    }
+    let n: u64 = (s0 as u64) << 16;
+    let nf: f64 = f64::rounded_from(n as i64);
+    let bits: u64 = MaybeNan::new(nf).sqrt().to_bits();
+    let exp: u64 = (bits >> 52) & 0x7FF;
+    if exp >= 1023 && exp <= 1047 {
+        let mant: u64 = (bits & 0x000FFFFFFFFFFFFF) | 0x0010000000000000;
+        let shift: u32 = (1075 - exp) as u32;
+        let r: u64 = mant >> shift;
+        if r >= 1 && r < 33554432 {
+            let lo: u64 = (r - 1) * r;
+            let hi: u64 = r * (r + 1);
+            if lo < n && n <= hi {
+                return r as i32;
+            }
+            let r1: u64 = r + 1;
+            let hi1: u64 = r1 * (r1 + 1);
+            if hi < n && n <= hi1 {
+                return r1 as i32;
+            }
+        }
+    }
+    fix16_sqrt(s0)
+}
+
+/// Verified single-step 3x1 prediction spec contract (checked at proof time).
+#[total]
+pub fn predict_x_3x1_checked(x: &[i32; 3], a: &[i32; 9]) -> [i32; 3]
+    ensures pred_x0 {
+        get_or result 0 (pos 0)
+        ≡ specs.dot3_spec
+            (get_or a.now 0 (pos 0)) (get_or a.now 1 (pos 0)) (get_or a.now 2 (pos 0))
+            (get_or x.now 0 (pos 0)) (get_or x.now 1 (pos 0)) (get_or x.now 2 (pos 0))
+    }
+    ensures pred_x1 {
+        get_or result 1 (pos 0)
+        ≡ specs.dot3_spec
+            (get_or a.now 3 (pos 0)) (get_or a.now 4 (pos 0)) (get_or a.now 5 (pos 0))
+            (get_or x.now 0 (pos 0)) (get_or x.now 1 (pos 0)) (get_or x.now 2 (pos 0))
+    }
+    ensures pred_x2 {
+        get_or result 2 (pos 0)
+        ≡ specs.dot3_spec
+            (get_or a.now 6 (pos 0)) (get_or a.now 7 (pos 0)) (get_or a.now 8 (pos 0))
+            (get_or x.now 0 (pos 0)) (get_or x.now 1 (pos 0)) (get_or x.now 2 (pos 0))
+    }
+{
+    [
+        dot3(a[0], a[1], a[2], x[0], x[1], x[2]),
+        dot3(a[3], a[4], a[5], x[0], x[1], x[2]),
+        dot3(a[6], a[7], a[8], x[0], x[1], x[2]),
+    ]
+}
+
+/// Coarse-grained register-resident 3x1 block stepper (final state only, fully fused loop).
+#[total]
+pub fn step_block_3x1_opt(
+    x: &mut [i32; 3],
+    p: &mut [i32; 9],
+    a: &[i32; 9],
+    q: &[i32; 9],
+    h: &[i32; 3],
+    r0: i32,
+    zs: &[i32],
+) -> u8 {
+    let mut x0 = x[0];
+    let mut x1 = x[1];
+    let mut x2 = x[2];
+    let mut p00 = p[0]; let mut p01 = p[1]; let mut p02 = p[2];
+    let mut p10 = p[3]; let mut p11 = p[4]; let mut p12 = p[5];
+    let mut p20 = p[6]; let mut p21 = p[7]; let mut p22 = p[8];
+    let h0 = h[0];
+    let h1 = h[1];
+    let h2 = h[2];
+
+    let mut err: u8 = 0;
+    let mut i: usize = 0;
+    let n = zs.len();
+    'blk3: while i < n {
+        let z0 = zs[i];
+
+        // 1. Predict x_pred = A * x
+        let xp0 = dot3(a[0], a[1], a[2], x0, x1, x2);
+        let xp1 = dot3(a[3], a[4], a[5], x0, x1, x2);
+        let xp2 = dot3(a[6], a[7], a[8], x0, x1, x2);
+        if xp0 == FIX16_OVERFLOW || xp1 == FIX16_OVERFLOW || xp2 == FIX16_OVERFLOW {
+            err |= FIXMATRIX_OVERFLOW;
+        }
+
+        // 2. Row-streamed P_pred = (A * P) * A' + Q
+        let ap0 = dot3(a[0], a[1], a[2], p00, p10, p20);
+        let ap1 = dot3(a[0], a[1], a[2], p01, p11, p21);
+        let ap2 = dot3(a[0], a[1], a[2], p02, p12, p22);
+        let pp00 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[0]);
+        let pp01 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[1]);
+        let pp02 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[2]);
+
+        let ap0 = dot3(a[3], a[4], a[5], p00, p10, p20);
+        let ap1 = dot3(a[3], a[4], a[5], p01, p11, p21);
+        let ap2 = dot3(a[3], a[4], a[5], p02, p12, p22);
+        let pp10 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[3]);
+        let pp11 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[4]);
+        let pp12 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[5]);
+
+        let ap0 = dot3(a[6], a[7], a[8], p00, p10, p20);
+        let ap1 = dot3(a[6], a[7], a[8], p01, p11, p21);
+        let ap2 = dot3(a[6], a[7], a[8], p02, p12, p22);
+        let pp20 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[6]);
+        let pp21 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[7]);
+        let pp22 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[8]);
+
+        // 3. Innovation y = z - H * x_pred
+        let y0 = fix16_sub(z0, dot3(h0, h1, h2, xp0, xp1, xp2));
+
+        // 4. Residual covariance S = R + (H * P_pred) * H'
+        let hp0 = dot3(h0, h1, h2, pp00, pp10, pp20);
+        let hp1 = dot3(h0, h1, h2, pp01, pp11, pp21);
+        let hp2 = dot3(h0, h1, h2, pp02, pp12, pp22);
+        let mut s0 = fix16_add(r0, dot3(hp0, hp1, hp2, h0, h1, h2));
+
+        // 5. 1x1 Cholesky + invert_lt (verified vsqrtsd + single 64-bit div)
+        if s0 < 0 {
+            if s0 < -65 {
+                err |= FIXMATRIX_NEGATIVE;
+            }
+            s0 = 0;
+        }
+        let l0 = fix16_sqrt_nonneg_fast(s0);
+        if l0 == 0 {
+            err |= FIXMATRIX_SINGULAR;
+        }
+        let tmp0 = fix16_div_fast(FIX16_ONE, l0);
+        let s_inv = fix16_div_fast(tmp0, l0);
+
+        // 6. Kalman gain K = (P_pred * H') * S_inv
+        let k0 = dot1(dot3(pp00, pp01, pp02, h0, h1, h2), s_inv);
+        let k1 = dot1(dot3(pp10, pp11, pp12, h0, h1, h2), s_inv);
+        let k2 = dot1(dot3(pp20, pp21, pp22, h0, h1, h2), s_inv);
+
+        // 7. State correction x_corr = x_pred + K * y
+        x0 = fix16_add(xp0, dot1(k0, y0));
+        x1 = fix16_add(xp1, dot1(k1, y0));
+        x2 = fix16_add(xp2, dot1(k2, y0));
+
+        // 8. Row-streamed Joseph covariance update
+        let t00 = fix16_sub(FIX16_ONE, dot1(k0, h0));
+        let t01 = fix16_sub(0, dot1(k0, h1));
+        let t02 = fix16_sub(0, dot1(k0, h2));
+        let t10 = fix16_sub(0, dot1(k1, h0));
+        let t11 = fix16_sub(FIX16_ONE, dot1(k1, h1));
+        let t12 = fix16_sub(0, dot1(k1, h2));
+        let t20 = fix16_sub(0, dot1(k2, h0));
+        let t21 = fix16_sub(0, dot1(k2, h1));
+        let t22 = fix16_sub(FIX16_ONE, dot1(k2, h2));
+
+        let rkt0 = dot1(r0, k0);
+        let rkt1 = dot1(r0, k1);
+        let rkt2 = dot1(r0, k2);
+
+        let tp0 = dot3(t00, t01, t02, pp00, pp10, pp20);
+        let tp1 = dot3(t00, t01, t02, pp01, pp11, pp21);
+        let tp2 = dot3(t00, t01, t02, pp02, pp12, pp22);
+        p00 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k0, rkt0));
+        p01 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k0, rkt1));
+        p02 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k0, rkt2));
+
+        let tp0 = dot3(t10, t11, t12, pp00, pp10, pp20);
+        let tp1 = dot3(t10, t11, t12, pp01, pp11, pp21);
+        let tp2 = dot3(t10, t11, t12, pp02, pp12, pp22);
+        p10 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k1, rkt0));
+        p11 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k1, rkt1));
+        p12 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k1, rkt2));
+
+        let tp0 = dot3(t20, t21, t22, pp00, pp10, pp20);
+        let tp1 = dot3(t20, t21, t22, pp01, pp11, pp21);
+        let tp2 = dot3(t20, t21, t22, pp02, pp12, pp22);
+        p20 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k2, rkt0));
+        p21 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k2, rkt1));
+        p22 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k2, rkt2));
+
+        i += 1;
+    }
+    x[0] = x0; x[1] = x1; x[2] = x2;
+    p[0] = p00; p[1] = p01; p[2] = p02;
+    p[3] = p10; p[4] = p11; p[5] = p12;
+    p[6] = p20; p[7] = p21; p[8] = p22;
+    err
+}
+
+#[inline]
+#[total]
+fn write_rec_24(out: &mut [i32], base: usize, rec: &[i32; 24])
+    requires fit { base + 24 ≤ length out.old }
+    ensures same_len { length out.new ≡ length out.old }
+{
+    let mut k: usize = 0;
+    'wr24: while k < 24 {
+        out[base + k] = rec[k];
+        k += 1;
+    }
+}
+
+/// Coarse-grained register-resident 3x1 block stepper recording `[x_pred, P_pred, x_corr, P_corr]`
+/// (24 `i32`s per step) into `out`.
+#[total]
+pub fn step_block_3x1_opt_recorded(
+    x: &mut [i32; 3],
+    p: &mut [i32; 9],
+    a: &[i32; 9],
+    q: &[i32; 9],
+    h: &[i32; 3],
+    r0: i32,
+    zs: &[i32],
+    out: &mut [i32],
+) -> u8
+    requires out_len { length zs.now * 24 ≤ length out.old }
+{
+    let mut x0 = x[0];
+    let mut x1 = x[1];
+    let mut x2 = x[2];
+    let mut p00 = p[0]; let mut p01 = p[1]; let mut p02 = p[2];
+    let mut p10 = p[3]; let mut p11 = p[4]; let mut p12 = p[5];
+    let mut p20 = p[6]; let mut p21 = p[7]; let mut p22 = p[8];
+    let h0 = h[0];
+    let h1 = h[1];
+    let h2 = h[2];
+
+    let mut err: u8 = 0;
+    let mut i: usize = 0;
+    let n = zs.len();
+    'blk3_rec: while i < n {
+        let z0 = zs[i];
+        let base = i * 24;
+
+        let xp0 = dot3(a[0], a[1], a[2], x0, x1, x2);
+        let xp1 = dot3(a[3], a[4], a[5], x0, x1, x2);
+        let xp2 = dot3(a[6], a[7], a[8], x0, x1, x2);
+        if xp0 == FIX16_OVERFLOW || xp1 == FIX16_OVERFLOW || xp2 == FIX16_OVERFLOW {
+            err |= FIXMATRIX_OVERFLOW;
+        }
+
+        let ap0 = dot3(a[0], a[1], a[2], p00, p10, p20);
+        let ap1 = dot3(a[0], a[1], a[2], p01, p11, p21);
+        let ap2 = dot3(a[0], a[1], a[2], p02, p12, p22);
+        let pp00 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[0]);
+        let pp01 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[1]);
+        let pp02 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[2]);
+
+        let ap0 = dot3(a[3], a[4], a[5], p00, p10, p20);
+        let ap1 = dot3(a[3], a[4], a[5], p01, p11, p21);
+        let ap2 = dot3(a[3], a[4], a[5], p02, p12, p22);
+        let pp10 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[3]);
+        let pp11 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[4]);
+        let pp12 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[5]);
+
+        let ap0 = dot3(a[6], a[7], a[8], p00, p10, p20);
+        let ap1 = dot3(a[6], a[7], a[8], p01, p11, p21);
+        let ap2 = dot3(a[6], a[7], a[8], p02, p12, p22);
+        let pp20 = fix16_add(dot3(ap0, ap1, ap2, a[0], a[1], a[2]), q[6]);
+        let pp21 = fix16_add(dot3(ap0, ap1, ap2, a[3], a[4], a[5]), q[7]);
+        let pp22 = fix16_add(dot3(ap0, ap1, ap2, a[6], a[7], a[8]), q[8]);
+
+        let y0 = fix16_sub(z0, dot3(h0, h1, h2, xp0, xp1, xp2));
+        let hp0 = dot3(h0, h1, h2, pp00, pp10, pp20);
+        let hp1 = dot3(h0, h1, h2, pp01, pp11, pp21);
+        let hp2 = dot3(h0, h1, h2, pp02, pp12, pp22);
+        let mut s0 = fix16_add(r0, dot3(hp0, hp1, hp2, h0, h1, h2));
+
+        if s0 < 0 {
+            if s0 < -65 {
+                err |= FIXMATRIX_NEGATIVE;
+            }
+            s0 = 0;
+        }
+        let l0 = fix16_sqrt_nonneg_fast(s0);
+        if l0 == 0 {
+            err |= FIXMATRIX_SINGULAR;
+        }
+        let tmp0 = fix16_div_fast(FIX16_ONE, l0);
+        let s_inv = fix16_div_fast(tmp0, l0);
+
+        let k0 = dot1(dot3(pp00, pp01, pp02, h0, h1, h2), s_inv);
+        let k1 = dot1(dot3(pp10, pp11, pp12, h0, h1, h2), s_inv);
+        let k2 = dot1(dot3(pp20, pp21, pp22, h0, h1, h2), s_inv);
+
+        x0 = fix16_add(xp0, dot1(k0, y0));
+        x1 = fix16_add(xp1, dot1(k1, y0));
+        x2 = fix16_add(xp2, dot1(k2, y0));
+
+        let t00 = fix16_sub(FIX16_ONE, dot1(k0, h0));
+        let t01 = fix16_sub(0, dot1(k0, h1));
+        let t02 = fix16_sub(0, dot1(k0, h2));
+        let t10 = fix16_sub(0, dot1(k1, h0));
+        let t11 = fix16_sub(FIX16_ONE, dot1(k1, h1));
+        let t12 = fix16_sub(0, dot1(k1, h2));
+        let t20 = fix16_sub(0, dot1(k2, h0));
+        let t21 = fix16_sub(0, dot1(k2, h1));
+        let t22 = fix16_sub(FIX16_ONE, dot1(k2, h2));
+
+        let rkt0 = dot1(r0, k0);
+        let rkt1 = dot1(r0, k1);
+        let rkt2 = dot1(r0, k2);
+
+        let tp0 = dot3(t00, t01, t02, pp00, pp10, pp20);
+        let tp1 = dot3(t00, t01, t02, pp01, pp11, pp21);
+        let tp2 = dot3(t00, t01, t02, pp02, pp12, pp22);
+        p00 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k0, rkt0));
+        p01 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k0, rkt1));
+        p02 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k0, rkt2));
+
+        let tp0 = dot3(t10, t11, t12, pp00, pp10, pp20);
+        let tp1 = dot3(t10, t11, t12, pp01, pp11, pp21);
+        let tp2 = dot3(t10, t11, t12, pp02, pp12, pp22);
+        p10 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k1, rkt0));
+        p11 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k1, rkt1));
+        p12 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k1, rkt2));
+
+        let tp0 = dot3(t20, t21, t22, pp00, pp10, pp20);
+        let tp1 = dot3(t20, t21, t22, pp01, pp11, pp21);
+        let tp2 = dot3(t20, t21, t22, pp02, pp12, pp22);
+        p20 = fix16_add(dot3(tp0, tp1, tp2, t00, t01, t02), dot1(k2, rkt0));
+        p21 = fix16_add(dot3(tp0, tp1, tp2, t10, t11, t12), dot1(k2, rkt1));
+        p22 = fix16_add(dot3(tp0, tp1, tp2, t20, t21, t22), dot1(k2, rkt2));
+
+        let rec = [
+            xp0, xp1, xp2,
+            pp00, pp01, pp02, pp10, pp11, pp12, pp20, pp21, pp22,
+            x0, x1, x2,
+            p00, p01, p02, p10, p11, p12, p20, p21, p22,
+        ];
+        write_rec_24(out, base, &rec);
+
+        i += 1;
+    }
+    x[0] = x0; x[1] = x1; x[2] = x2;
+    p[0] = p00; p[1] = p01; p[2] = p02;
+    p[3] = p10; p[4] = p11; p[5] = p12;
+    p[6] = p20; p[7] = p21; p[8] = p22;
+    err
+}
+
+/// Coarse-grained register-resident 2x1 controlled block stepper (final state only, fused loop).
+#[total]
+pub fn step_block_2x1_opt(
+    x: &mut [i32; 2],
+    p: &mut [i32; 4],
+    a: &[i32; 4],
+    b: &[i32; 2],
+    q: &[i32; 4],
+    h: &[i32; 2],
+    r0: i32,
+    us: &[i32],
+    zs: &[i32],
+) -> u8
+    requires same_len { length zs.now ≤ length us.now }
+{
+    let mut x0 = x[0];
+    let mut x1 = x[1];
+    let mut p00 = p[0]; let mut p01 = p[1];
+    let mut p10 = p[2]; let mut p11 = p[3];
+    let h0 = h[0];
+    let h1 = h[1];
+
+    let mut err: u8 = 0;
+    let mut i: usize = 0;
+    let n = zs.len();
+    'blk2: while i < n {
+        let u0 = us[i];
+        let z0 = zs[i];
+
+        let xp0 = fix16_add(dot2(a[0], a[1], x0, x1), dot1(b[0], u0));
+        let xp1 = fix16_add(dot2(a[2], a[3], x0, x1), dot1(b[1], u0));
+        if xp0 == FIX16_OVERFLOW || xp1 == FIX16_OVERFLOW {
+            err |= FIXMATRIX_OVERFLOW;
+        }
+
+        let ap0 = dot2(a[0], a[1], p00, p10);
+        let ap1 = dot2(a[0], a[1], p01, p11);
+        let pp00 = fix16_add(dot2(ap0, ap1, a[0], a[1]), q[0]);
+        let pp01 = fix16_add(dot2(ap0, ap1, a[2], a[3]), q[1]);
+
+        let ap0 = dot2(a[2], a[3], p00, p10);
+        let ap1 = dot2(a[2], a[3], p01, p11);
+        let pp10 = fix16_add(dot2(ap0, ap1, a[0], a[1]), q[2]);
+        let pp11 = fix16_add(dot2(ap0, ap1, a[2], a[3]), q[3]);
+
+        let y0 = fix16_sub(z0, dot2(h0, h1, xp0, xp1));
+        let hp0 = dot2(h0, h1, pp00, pp10);
+        let hp1 = dot2(h0, h1, pp01, pp11);
+        let mut s0 = fix16_add(r0, dot2(hp0, hp1, h0, h1));
+
+        if s0 < 0 {
+            if s0 < -65 {
+                err |= FIXMATRIX_NEGATIVE;
+            }
+            s0 = 0;
+        }
+        let l0 = fix16_sqrt_nonneg_fast(s0);
+        if l0 == 0 {
+            err |= FIXMATRIX_SINGULAR;
+        }
+        let tmp0 = fix16_div_fast(FIX16_ONE, l0);
+        let s_inv = fix16_div_fast(tmp0, l0);
+
+        let k0 = dot1(dot2(pp00, pp01, h0, h1), s_inv);
+        let k1 = dot1(dot2(pp10, pp11, h0, h1), s_inv);
+
+        x0 = fix16_add(xp0, dot1(k0, y0));
+        x1 = fix16_add(xp1, dot1(k1, y0));
+
+        let t00 = fix16_sub(FIX16_ONE, dot1(k0, h0));
+        let t01 = fix16_sub(0, dot1(k0, h1));
+        let t10 = fix16_sub(0, dot1(k1, h0));
+        let t11 = fix16_sub(FIX16_ONE, dot1(k1, h1));
+
+        let rkt0 = dot1(r0, k0);
+        let rkt1 = dot1(r0, k1);
+
+        let tp0 = dot2(t00, t01, pp00, pp10);
+        let tp1 = dot2(t00, t01, pp01, pp11);
+        p00 = fix16_add(dot2(tp0, tp1, t00, t01), dot1(k0, rkt0));
+        p01 = fix16_add(dot2(tp0, tp1, t10, t11), dot1(k0, rkt1));
+
+        let tp0 = dot2(t10, t11, pp00, pp10);
+        let tp1 = dot2(t10, t11, pp01, pp11);
+        p10 = fix16_add(dot2(tp0, tp1, t00, t01), dot1(k1, rkt0));
+        p11 = fix16_add(dot2(tp0, tp1, t10, t11), dot1(k1, rkt1));
+
+        i += 1;
+    }
+    x[0] = x0; x[1] = x1;
+    p[0] = p00; p[1] = p01;
+    p[2] = p10; p[3] = p11;
+    err
+}
+
+/// Coarse-grained register-resident 2x1 controlled block stepper recording 12 `i32`s per step.
+#[total]
+pub fn step_block_2x1_opt_recorded(
+    x: &mut [i32; 2],
+    p: &mut [i32; 4],
+    a: &[i32; 4],
+    b: &[i32; 2],
+    q: &[i32; 4],
+    h: &[i32; 2],
+    r0: i32,
+    us: &[i32],
+    zs: &[i32],
+    out: &mut [i32],
+) -> u8
+    requires same_len { length zs.now ≤ length us.now }
+    requires out_len { length zs.now * 12 ≤ length out.old }
+{
+    let mut x0 = x[0];
+    let mut x1 = x[1];
+    let mut p00 = p[0]; let mut p01 = p[1];
+    let mut p10 = p[2]; let mut p11 = p[3];
+    let h0 = h[0];
+    let h1 = h[1];
+
+    let mut err: u8 = 0;
+    let mut i: usize = 0;
+    let n = zs.len();
+    'blk2_rec: while i < n {
+        let u0 = us[i];
+        let z0 = zs[i];
+        let base = i * 12;
+
+        let xp0 = fix16_add(dot2(a[0], a[1], x0, x1), dot1(b[0], u0));
+        let xp1 = fix16_add(dot2(a[2], a[3], x0, x1), dot1(b[1], u0));
+        if xp0 == FIX16_OVERFLOW || xp1 == FIX16_OVERFLOW {
+            err |= FIXMATRIX_OVERFLOW;
+        }
+        out[base] = xp0;
+        out[base + 1] = xp1;
+
+        let ap0 = dot2(a[0], a[1], p00, p10);
+        let ap1 = dot2(a[0], a[1], p01, p11);
+        let pp00 = fix16_add(dot2(ap0, ap1, a[0], a[1]), q[0]);
+        let pp01 = fix16_add(dot2(ap0, ap1, a[2], a[3]), q[1]);
+
+        let ap0 = dot2(a[2], a[3], p00, p10);
+        let ap1 = dot2(a[2], a[3], p01, p11);
+        let pp10 = fix16_add(dot2(ap0, ap1, a[0], a[1]), q[2]);
+        let pp11 = fix16_add(dot2(ap0, ap1, a[2], a[3]), q[3]);
+
+        out[base + 2] = pp00; out[base + 3] = pp01;
+        out[base + 4] = pp10; out[base + 5] = pp11;
+
+        let y0 = fix16_sub(z0, dot2(h0, h1, xp0, xp1));
+        let hp0 = dot2(h0, h1, pp00, pp10);
+        let hp1 = dot2(h0, h1, pp01, pp11);
+        let mut s0 = fix16_add(r0, dot2(hp0, hp1, h0, h1));
+
+        if s0 < 0 {
+            if s0 < -65 {
+                err |= FIXMATRIX_NEGATIVE;
+            }
+            s0 = 0;
+        }
+        let l0 = fix16_sqrt_nonneg_fast(s0);
+        if l0 == 0 {
+            err |= FIXMATRIX_SINGULAR;
+        }
+        let tmp0 = fix16_div_fast(FIX16_ONE, l0);
+        let s_inv = fix16_div_fast(tmp0, l0);
+
+        let k0 = dot1(dot2(pp00, pp01, h0, h1), s_inv);
+        let k1 = dot1(dot2(pp10, pp11, h0, h1), s_inv);
+
+        x0 = fix16_add(xp0, dot1(k0, y0));
+        x1 = fix16_add(xp1, dot1(k1, y0));
+        out[base + 6] = x0;
+        out[base + 7] = x1;
+
+        let t00 = fix16_sub(FIX16_ONE, dot1(k0, h0));
+        let t01 = fix16_sub(0, dot1(k0, h1));
+        let t10 = fix16_sub(0, dot1(k1, h0));
+        let t11 = fix16_sub(FIX16_ONE, dot1(k1, h1));
+
+        let rkt0 = dot1(r0, k0);
+        let rkt1 = dot1(r0, k1);
+
+        let tp0 = dot2(t00, t01, pp00, pp10);
+        let tp1 = dot2(t00, t01, pp01, pp11);
+        p00 = fix16_add(dot2(tp0, tp1, t00, t01), dot1(k0, rkt0));
+        p01 = fix16_add(dot2(tp0, tp1, t10, t11), dot1(k0, rkt1));
+
+        let tp0 = dot2(t10, t11, pp00, pp10);
+        let tp1 = dot2(t10, t11, pp01, pp11);
+        p10 = fix16_add(dot2(tp0, tp1, t00, t01), dot1(k1, rkt0));
+        p11 = fix16_add(dot2(tp0, tp1, t10, t11), dot1(k1, rkt1));
+
+        out[base + 8] = p00; out[base + 9] = p01;
+        out[base + 10] = p10; out[base + 11] = p11;
+
+        i += 1;
+    }
+    x[0] = x0; x[1] = x1;
+    p[0] = p00; p[1] = p01;
+    p[2] = p10; p[3] = p11;
+    err
+}
+
+#[test]
+fn test_opt_3x1_step0_exact() {
+    let a = [65536, 65536, 32768, 0, 65536, 65536, 0, 0, 65536];
+    let q = [7, 7, 7, 7, 7, 7, 7, 7, 7];
+    let h = [65536, 0, 0];
+    let mut x = [0, 0, 393216];
+    let mut p = [32768, 0, 0, 0, 65536, 0, 0, 0, 65536];
+    let px = predict_x_3x1_checked(&x, &a);
+    assert_eq!(px, [196608, 393216, 393216]);
+    let zs = [330263];
+    let mut out = [0i32; 24];
+    let err = step_block_3x1_opt_recorded(&mut x, &mut p, &a, &q, &h, 32768, &zs, &mut out);
+    assert_eq!(err, 0);
+    assert_eq!(out[0], 196608);
+    assert_eq!(out[1], 393216);
+    assert_eq!(out[2], 393216);
+    assert_eq!(out[12], 300565);
+    assert_eq!(out[13], 482322);
+    assert_eq!(out[14], 422922);
+    assert_eq!(out[15], 25487);
+    assert_eq!(out[16], 21846);
+    assert_eq!(out[17], 7284);
+    assert_eq!(out[21], 7283);
+    assert_eq!(out[22], 43692);
+    assert_eq!(out[23], 58258);
+}

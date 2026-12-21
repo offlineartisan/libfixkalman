@@ -1,0 +1,482 @@
+//! Proved total fixed-size (`MAX_SIZE = 8`) Q16.16 matrix operations, Cholesky
+//! factorization + lower-triangular inversion, and Joseph-form Kalman filter
+//! predict/correct matching `sunsided/libfixkalman` (`-DKALMAN_JOSEPH_FORM=ON`).
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_or };
+
+use fk_fix16::{
+    FIX16_ONE, FIX16_OVERFLOW, fa16_dot_strided, fix16_add, fix16_div, fix16_sqrt, fix16_sub,
+};
+
+pub const FIXMATRIX_MAX_SIZE: usize = 8;
+pub const FIXMATRIX_OVERFLOW: u8 = 0x01;
+pub const FIXMATRIX_DIMERR: u8 = 0x02;
+pub const FIXMATRIX_SINGULAR: u8 = 0x08;
+pub const FIXMATRIX_NEGATIVE: u8 = 0x10;
+
+#[total]
+pub fn mat_add(
+    a: &[i32; 64],
+    b: &[i32; 64],
+    rows: usize,
+    cols: usize,
+    out: &mut [i32; 64],
+) -> u8
+    requires rows_ok { rows ≤ 8 }
+    requires cols_ok { cols ≤ 8 }
+    ensures entries {
+        (r c : ℕ) → r < rows → c < cols
+            → get_or out.new (r * 8 + c) (pos 0)
+              ≡ specs.fix16_add_spec (get_or a.now (r * 8 + c) (pos 0)) (get_or b.now (r * 8 + c) (pos 0))
+    }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'add_r: while r < rows {
+        let mut c: usize = 0;
+        'add_c: while c < cols {
+            let idx: usize = r * 8 + c;
+            let s: i32 = fix16_add(a[idx], b[idx]);
+            if s == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[idx] = s;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+#[total]
+pub fn mat_sub(
+    a: &[i32; 64],
+    b: &[i32; 64],
+    rows: usize,
+    cols: usize,
+    out: &mut [i32; 64],
+) -> u8
+    requires rows_ok { rows ≤ 8 }
+    requires cols_ok { cols ≤ 8 }
+    ensures entries {
+        (r c : ℕ) → r < rows → c < cols
+            → get_or out.new (r * 8 + c) (pos 0)
+              ≡ specs.fix16_sub_spec (get_or a.now (r * 8 + c) (pos 0)) (get_or b.now (r * 8 + c) (pos 0))
+    }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'sub_r: while r < rows {
+        let mut c: usize = 0;
+        'sub_c: while c < cols {
+            let idx: usize = r * 8 + c;
+            let d: i32 = fix16_sub(a[idx], b[idx]);
+            if d == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[idx] = d;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+#[total]
+pub fn mat_mul(
+    a: &[i32; 64],
+    a_rows: usize,
+    a_cols: usize,
+    b: &[i32; 64],
+    b_cols: usize,
+    out: &mut [i32; 64],
+) -> u8
+    requires r_ok { a_rows ≤ 8 }
+    requires k_ok { a_cols ≤ 8 }
+    requires c_ok { b_cols ≤ 8 }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'mul_r: while r < a_rows {
+        let mut c: usize = 0;
+        'mul_c: while c < b_cols {
+            let v: i32 = fa16_dot_strided(a, r * 8, 1, b, c, 8, a_cols);
+            if v == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[r * 8 + c] = v;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+/// Computes `out = a * b^T` where `a` is `a_rows x a_cols` and `b` is `b_rows x a_cols`.
+#[total]
+pub fn mat_mul_bt(
+    a: &[i32; 64],
+    a_rows: usize,
+    a_cols: usize,
+    b: &[i32; 64],
+    b_rows: usize,
+    out: &mut [i32; 64],
+) -> u8
+    requires r_ok { a_rows ≤ 8 }
+    requires k_ok { a_cols ≤ 8 }
+    requires c_ok { b_rows ≤ 8 }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'mbt_r: while r < a_rows {
+        let mut c: usize = 0;
+        'mbt_c: while c < b_rows {
+            let v: i32 = fa16_dot_strided(a, r * 8, 1, b, c * 8, 1, a_cols);
+            if v == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[r * 8 + c] = v;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+/// Computes `dest = dest + a * b`.
+#[total]
+pub fn mat_mul_add(
+    dest: &mut [i32; 64],
+    a: &[i32; 64],
+    a_rows: usize,
+    a_cols: usize,
+    b: &[i32; 64],
+    b_cols: usize,
+) -> u8
+    requires r_ok { a_rows ≤ 8 }
+    requires k_ok { a_cols ≤ 8 }
+    requires c_ok { b_cols ≤ 8 }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'madd_r: while r < a_rows {
+        let mut c: usize = 0;
+        'madd_c: while c < b_cols {
+            let v: i32 = fa16_dot_strided(a, r * 8, 1, b, c, 8, a_cols);
+            let idx: usize = r * 8 + c;
+            let s: i32 = fix16_add(dest[idx], v);
+            if s == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            dest[idx] = s;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+/// Computes `dest = dest - a * b`.
+#[total]
+pub fn mat_mul_sub(
+    dest: &mut [i32; 64],
+    a: &[i32; 64],
+    a_rows: usize,
+    a_cols: usize,
+    b: &[i32; 64],
+    b_cols: usize,
+) -> u8
+    requires r_ok { a_rows ≤ 8 }
+    requires k_ok { a_cols ≤ 8 }
+    requires c_ok { b_cols ≤ 8 }
+{
+    let mut err: u8 = 0;
+    let mut r: usize = 0;
+    'msub_r: while r < a_rows {
+        let mut c: usize = 0;
+        'msub_c: while c < b_cols {
+            let v: i32 = fa16_dot_strided(a, r * 8, 1, b, c, 8, a_cols);
+            let idx: usize = r * 8 + c;
+            let d: i32 = fix16_sub(dest[idx], v);
+            if d == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            dest[idx] = d;
+            c += 1;
+        }
+        r += 1;
+    }
+    err
+}
+
+/// Cholesky decomposition `out = L` such that `L * L^T = src`, matching `libfixmatrix`.
+#[total]
+pub fn mat_cholesky(src: &[i32; 64], n: usize, out: &mut [i32; 64]) -> u8
+    requires n_ok { n ≤ 8 }
+    ensures upper_zero {
+        (j i : ℕ) → j < i → i < n → get_or out.new (j * 8 + i) (pos 0) ≡ pos 0
+    }
+{
+    let mut err: u8 = 0;
+    let mut k: usize = 0;
+    'chol_copy: while k < 64 {
+        out[k] = src[k];
+        k += 1;
+    }
+
+    let mut j: usize = 0;
+    'chol_j: while j < n {
+        let dot_diag: i32 = if j == 0 {
+            0
+        } else {
+            fa16_dot_strided(out, j * 8, 1, out, j * 8, 1, j)
+        };
+        let mut val: i32 = fix16_sub(out[j * 8 + j], dot_diag);
+        if val == FIX16_OVERFLOW {
+            err |= FIXMATRIX_OVERFLOW;
+        }
+        if val < 0 {
+            if val < -65 {
+                err |= FIXMATRIX_NEGATIVE;
+            }
+            val = 0;
+        }
+        let diag: i32 = fix16_sqrt(val);
+        out[j * 8 + j] = diag;
+
+        let mut i: usize = j + 1;
+        'chol_i: while i < n {
+            let dot_off: i32 = if j == 0 {
+                0
+            } else {
+                fa16_dot_strided(out, i * 8, 1, out, j * 8, 1, j)
+            };
+            let mut v: i32 = fix16_sub(out[i * 8 + j], dot_off);
+            if v == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            v = fix16_div(v, diag);
+            if v == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[i * 8 + j] = v;
+            out[j * 8 + i] = 0;
+            i += 1;
+        }
+        j += 1;
+    }
+    err
+}
+
+/// Forward + backward substitution yielding `S^{-1} = (L * L^T)^{-1}` directly.
+#[total]
+pub fn mat_invert_lt(l: &[i32; 64], n: usize, out: &mut [i32; 64]) -> u8
+    requires n_ok { n ≤ 8 }
+    ensures symmetric {
+        (i j : ℕ) → i < n → j < n
+            → get_or out.new (i * 8 + j) (pos 0) ≡ get_or out.new (j * 8 + i) (pos 0)
+    }
+{
+    let mut err: u8 = 0;
+    let mut z: usize = 0;
+    'inv_zero: while z < 64 {
+        out[z] = 0;
+        z += 1;
+    }
+
+    let mut tmp: [i32; 8] = [0; 8];
+    let mut j: usize = 0;
+    'inv_j: while j < n {
+        let mut i: usize = j;
+        'inv_fwd: while i < n {
+            let rhs: i32 = if i == j { FIX16_ONE } else { 0 };
+            let dot: i32 = if i > j {
+                fa16_dot_strided(l, i * 8 + j, 1, &tmp, j, 1, i - j)
+            } else {
+                0
+            };
+            let val: i32 = fix16_sub(rhs, dot);
+            if val == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            let diag: i32 = l[i * 8 + i];
+            let q: i32 = fix16_div(val, diag);
+            if diag == 0 {
+                err |= FIXMATRIX_SINGULAR;
+            } else if q == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            tmp[i] = q;
+            i += 1;
+        }
+
+        let mut rem: usize = n - j;
+        'inv_bwd: while rem > 0 {
+            let r: usize = j + rem - 1;
+            let len: usize = n - 1 - r;
+            let dot: i32 = if len > 0 {
+                fa16_dot_strided(l, (r + 1) * 8 + r, 8, out, (r + 1) * 8 + j, 8, len)
+            } else {
+                0
+            };
+            let val: i32 = fix16_sub(tmp[r], dot);
+            if val == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            let q: i32 = fix16_div(val, l[r * 8 + r]);
+            if q == FIX16_OVERFLOW {
+                err |= FIXMATRIX_OVERFLOW;
+            }
+            out[r * 8 + j] = q;
+            out[j * 8 + r] = q;
+            rem -= 1;
+        }
+        j += 1;
+    }
+    err
+}
+
+#[total]
+pub fn kalman_predict(
+    x: &mut [i32; 64],
+    p: &mut [i32; 64],
+    a: &[i32; 64],
+    q: &[i32; 64],
+    b: &[i32; 64],
+    u: &[i32; 64],
+    n: usize,
+    m_in: usize,
+) -> u8
+    requires n_ok { n ≤ 8 }
+    requires m_ok { m_in ≤ 8 }
+{
+    let mut x_next: [i32; 64] = [0; 64];
+    let mut err: u8 = mat_mul(a, n, n, x, 1, &mut x_next);
+    if m_in > 0 {
+        err |= mat_mul_add(&mut x_next, b, n, m_in, u, 1);
+    }
+    let mut r: usize = 0;
+    'pred_cx: while r < n {
+        x[r * 8] = x_next[r * 8];
+        r += 1;
+    }
+
+    let mut ap: [i32; 64] = [0; 64];
+    let mut apat: [i32; 64] = [0; 64];
+    err |= mat_mul(a, n, n, p, n, &mut ap);
+    err |= mat_mul_bt(&ap, n, n, a, n, &mut apat);
+    err |= mat_add(&apat, q, n, n, p);
+    err
+}
+
+#[total]
+pub fn kalman_correct_joseph(
+    x: &mut [i32; 64],
+    p: &mut [i32; 64],
+    h: &[i32; 64],
+    r_mat: &[i32; 64],
+    z: &[i32; 64],
+    n: usize,
+    m_meas: usize,
+) -> u8
+    requires n_ok { n ≤ 8 }
+    requires m_ok { m_meas ≤ 8 }
+{
+    let mut hx: [i32; 64] = [0; 64];
+    let mut y: [i32; 64] = [0; 64];
+    let mut err: u8 = mat_mul(h, m_meas, n, x, 1, &mut hx);
+    err |= mat_sub(z, &hx, m_meas, 1, &mut y);
+
+    let mut hp: [i32; 64] = [0; 64];
+    let mut hpht: [i32; 64] = [0; 64];
+    let mut s: [i32; 64] = [0; 64];
+    err |= mat_mul(h, m_meas, n, p, n, &mut hp);
+    err |= mat_mul_bt(&hp, m_meas, n, h, m_meas, &mut hpht);
+    err |= mat_add(r_mat, &hpht, m_meas, m_meas, &mut s);
+
+    let mut l: [i32; 64] = [0; 64];
+    let mut s_inv: [i32; 64] = [0; 64];
+    err |= mat_cholesky(&s, m_meas, &mut l);
+    err |= mat_invert_lt(&l, m_meas, &mut s_inv);
+
+    let mut pht: [i32; 64] = [0; 64];
+    let mut k: [i32; 64] = [0; 64];
+    err |= mat_mul_bt(p, n, n, h, m_meas, &mut pht);
+    err |= mat_mul(&pht, n, m_meas, &s_inv, m_meas, &mut k);
+
+    err |= mat_mul_add(x, &k, n, m_meas, &y, 1);
+
+    // Joseph form: temp_HP = I - K*H; P = (temp_HP * P) * temp_HP' + K * (R * K')
+    let mut temp_hp: [i32; 64] = [0; 64];
+    let mut d: usize = 0;
+    'corr_id: while d < n {
+        temp_hp[d * 8 + d] = FIX16_ONE;
+        d += 1;
+    }
+    err |= mat_mul_sub(&mut temp_hp, &k, n, m_meas, h, n);
+
+    let mut tp: [i32; 64] = [0; 64];
+    err |= mat_mul(&temp_hp, n, n, p, n, &mut tp);
+    err |= mat_mul_bt(&tp, n, n, &temp_hp, n, p);
+
+    let mut rkt: [i32; 64] = [0; 64];
+    err |= mat_mul_bt(r_mat, m_meas, m_meas, &k, n, &mut rkt);
+    err |= mat_mul_add(p, &k, n, m_meas, &rkt, n);
+
+    err
+}
+
+#[test]
+fn test_kalman_gravity_step0() {
+    let mut x = [0i32; 64];
+    let mut a = [0i32; 64];
+    let mut p = [0i32; 64];
+    let mut q = [0i32; 64];
+    let b = [0i32; 64];
+    let u = [0i32; 64];
+    let mut h = [0i32; 64];
+    let mut r = [0i32; 64];
+    let mut z = [0i32; 64];
+
+    x[16] = 393216;
+    a[0] = 65536;
+    a[1] = 65536;
+    a[2] = 32768;
+    a[9] = 65536;
+    a[10] = 65536;
+    a[18] = 65536;
+    p[0] = 32768;
+    p[9] = 65536;
+    p[18] = 65536;
+    q[0] = 7; q[1] = 7; q[2] = 7;
+    q[8] = 7; q[9] = 7; q[10] = 7;
+    q[16] = 7; q[17] = 7; q[18] = 7;
+    h[0] = 65536;
+    r[0] = 32768;
+    z[0] = 330263;
+
+    let e1 = kalman_predict(&mut x, &mut p, &a, &q, &b, &u, 3, 0);
+    assert_eq!(e1, 0);
+    assert_eq!(x[0], 196608);
+    assert_eq!(x[8], 393216);
+    assert_eq!(x[16], 393216);
+    assert_eq!(p[0], 114695);
+    assert_eq!(p[1], 98311);
+    assert_eq!(p[2], 32775);
+    let e2 = kalman_correct_joseph(&mut x, &mut p, &h, &r, &z, 3, 1);
+    assert_eq!(e2, 0);
+    // Exact golden values for gravity_exact15 step 0:
+    assert_eq!(x[0], 300565);
+    assert_eq!(x[8], 482322);
+    assert_eq!(x[16], 422922);
+    assert_eq!(p[0], 25487);
+    assert_eq!(p[1], 21846);
+    assert_eq!(p[2], 7284);
+    assert_eq!(p[8], 21846);
+    assert_eq!(p[9], 65536);
+    assert_eq!(p[10], 43692);
+    assert_eq!(p[16], 7283);
+    assert_eq!(p[17], 43692);
+    assert_eq!(p[18], 58258);
+}

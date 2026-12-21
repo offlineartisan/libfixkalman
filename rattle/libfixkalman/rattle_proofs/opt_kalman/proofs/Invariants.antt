@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.fk_opt_kalman.crate.given use
+    step_block_2x1_opt-given, step_block_2x1_opt_recorded-given, step_block_3x1_opt-given,
+    step_block_3x1_opt_recorded-given, write_rec_24-given
+from RattleGenerated.Prelude use length, ◌≡◌
+
+abbrev pub write_rec_24 {𝓁} : write_rec_24-given {𝓁, _}
+write_rec_24 = record {
+  wr24 = λ now. (now.k ≤ 24) × (length now.out.old ≡ length now.args.out.old);
+  wr24-measure = λ now. 24 - now.k;
+}
+
+abbrev pub step_block_3x1_opt {𝓁} : step_block_3x1_opt-given {𝓁, _}
+step_block_3x1_opt = record {
+  blk3 = λ now. now.i ≤ now.n;
+  blk3-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_block_3x1_opt_recorded {𝓁} : step_block_3x1_opt_recorded-given {𝓁, _}
+step_block_3x1_opt_recorded = record {
+  blk3_rec = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  blk3_rec-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_block_2x1_opt {𝓁} : step_block_2x1_opt-given {𝓁, _}
+step_block_2x1_opt = record {
+  blk2 = λ now. now.i ≤ now.n;
+  blk2-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_block_2x1_opt_recorded {𝓁} : step_block_2x1_opt_recorded-given {𝓁, _}
+step_block_2x1_opt_recorded = record {
+  blk2_rec = λ now. now.i ≤ now.n;
+  blk2_rec-measure = λ now. now.n - now.i;
+}

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FLOW_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$FLOW_DIR/../.." && pwd)"
+ORACLE_DIR="$FLOW_DIR/oracle"
+GEDK_APP="$FLOW_DIR/gedk_app"
+PROTOTYPES="$REPO_ROOT/prototypes"
+
+SCENARIOS=(
+    gravity_exact15
+    gravity
+    silence
+    impulse
+    extreme
+    long_horizon
+    controlled_2x1
+)
+
+echo "=== 1. Bazel proofs & unit tests (0 axioms, --nocache_test_results) ==="
+(
+    cd "$PROTOTYPES"
+    bazel test //libfixkalman/... //dsp_core/... --nocache_test_results
+    bazel build //libfixkalman:fk_bridge //libfixkalman:libfixkalman_rattle.so
+)
+
+echo "=== 2. Cargo fmt & tests (default pure Rust + --features rattle) ==="
+(
+    cd "$GEDK_APP"
+    cargo fmt --check
+    cargo test --offline --release
+    cargo test --offline --release --features rattle
+    cargo build --offline --release --bin parity_runner
+    cp target/release/parity_runner target/release/parity_runner_pure
+    cargo build --offline --release --features rattle --bin parity_runner
+)
+
+echo "=== 3. Byte-for-byte (cmp) parity across pure Rust & all LIBFIXKALMAN_RATTLE selectors ==="
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+
+"$GEDK_APP/target/release/parity_runner_pure" dump "$ORACLE_DIR" "$tmp/pure"
+for sc in "${SCENARIOS[@]}"; do
+    cmp "$tmp/pure/$sc.i32.bin" "$ORACLE_DIR/golden/$sc.i32.bin"
+done
+printf 'pure-rust (zero-Rattle) matched all 7 frozen oracle golden files (0 differing bytes)\n'
+
+for sel in rust fix16 kalman all opt; do
+    LIBFIXKALMAN_RATTLE="$sel" "$GEDK_APP/target/release/parity_runner" dump "$ORACLE_DIR" "$tmp/$sel"
+    for sc in "${SCENARIOS[@]}"; do
+        cmp "$tmp/$sel/$sc.i32.bin" "$ORACLE_DIR/golden/$sc.i32.bin"
+    done
+    printf 'LIBFIXKALMAN_RATTLE=%-6s matched all 7 frozen oracle golden files (0 differing bytes)\n' "$sel"
+done
+
+echo "=== ALL CHECKS PASSED ==="

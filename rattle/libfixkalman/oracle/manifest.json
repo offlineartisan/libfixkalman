@@ -1,0 +1,300 @@
+{
+  "format_version": 1,
+  "library": "sunsided/libfixkalman",
+  "endianness": "little-endian",
+  "scalar_type": "fix16_t (Q16.16 signed int32_t, scale=65536)",
+  "regime": "A (exact 0 LSB Q16.16 i32 parity)",
+  "upstream_commits": {
+    "libfixkalman": "fda184f12e4207efbdf8cea2a5deb7a5e4884b2b",
+    "libfixmath": "9318ccd9428114d318eb8703a7e40c152b9059c7",
+    "libfixmatrix": "a8d583e4fe1fa27ba2e0ec55970f73a1b1e6928b"
+  },
+  "build_config": {
+    "cmake_options": ["-DKALMAN_JOSEPH_FORM=ON", "-DKALMAN_BUILD_EXAMPLES=ON"],
+    "c_defines": ["FIXMATH_NO_CACHE", "FIXMATRIX_MAX_SIZE=8", "KALMAN_JOSEPH_FORM"],
+    "unset_defines": ["FIXMATH_NO_ROUNDING", "FIXMATH_NO_OVERFLOW", "FIXMATH_NO_64BIT", "FIXMATH_OPTIMIZE_8BIT", "FIXMATH_NO_HARD_DIVISION", "KALMAN_TIME_VARYING", "KALMAN_DISABLE_C", "KALMAN_DISABLE_UC", "KALMAN_DISABLE_LAMBDA"],
+    "fix16_semantics": {
+      "rounding": "enabled (FIXMATH_NO_ROUNDING not defined)",
+      "overflow": "detection enabled returning fix16_overflow = 0x80000000 (FIXMATH_NO_OVERFLOW not defined)",
+      "fix16_mul": "64-bit product; if product < 0: product--; result = (product >> 16) + ((product & 0x8000) >> 15)",
+      "fix16_div": "32-bit hardware-div loop (bit_pos=17), quotient++ before >> 1; b==0 returns fix16_minimum (0x80000001)",
+      "fix16_sqrt": "two-stage 32-bit binary sqrt; rounds up if num > result; negative returns -sqrt(-x)",
+      "fa16_dot": "64-bit accumulator; if sum < 0: sum--; overflow check on upper=sum>>47; single round at end",
+      "mf16_cholesky": "clamps value < 0 to 0 (sets FIXMATRIX_NEGATIVE if value < -65), Ljj = fix16_sqrt(value), Lij = fix16_div(value, Ljj)",
+      "mf16_invert_lt": "in-place forward+backward solve yielding S^-1 = (L*L')^-1 directly",
+      "covariance_update": "Joseph form: temp_HP = I - K*H; P = temp_HP * P * temp_HP'; P += K * R * K'"
+    },
+    "rebuild_command": "cmake -S dsp_flow/libfixkalman/upstream -B /tmp/build_libfixkalman -DKALMAN_JOSEPH_FORM=ON -DKALMAN_BUILD_EXAMPLES=ON && cmake --build /tmp/build_libfixkalman && ctest --test-dir /tmp/build_libfixkalman --output-on-failure && cc -O2 -DFIXMATH_NO_CACHE -DFIXMATRIX_MAX_SIZE=8 -DKALMAN_JOSEPH_FORM -Idsp_flow/libfixkalman/upstream -I/tmp/build_libfixkalman/_deps/libfixmatrix-src -I/tmp/build_libfixkalman/_deps/libfixmath-src/libfixmath dsp_flow/libfixkalman/oracle/gen_oracle.c /tmp/build_libfixkalman/libfixkalman.a -lm -o /tmp/gen_oracle && /tmp/gen_oracle dsp_flow/libfixkalman/oracle"
+  },
+  "note_gravity_T": "Upstream example_gravity.c uses T=1.0 over 15 steps (max s=1103.6). Continuing T=1.0 with g=9.81 overflows Q16.16 (32767.99998) at step 81 (s=32981.22). Therefore 'gravity_exact15' freezes the verbatim 15-step T=1.0 demo, and 'gravity' freezes 100 steps with T=0.5s (max s~12262.5, zero overflows).",
+  "scenarios": [
+    {
+      "name": "gravity_exact15",
+      "description": "Verbatim 15-step gravity demo from upstream example_gravity.c (T=1.0, real_distance + measurement_error)",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 15,
+      "input_file": "inputs/gravity_exact15.i32.bin",
+      "golden_file": "golden/gravity_exact15.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": 330263, "z_max": 72337241,
+        "x_min": 196608, "x_max": 72343157,
+        "P_min": 58, "P_max": 211185
+      },
+      "matrices_q16": {
+        "A": [[65536, 65536, 32768], [0, 65536, 65536], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "gravity",
+      "description": "100-step 3-state 1-meas gravity trajectory using example_gravity.c structure with T=0.5s (bounded in Q16.16, max s ~12262.5) and deterministic xorshift32 noise in [-0.5, +0.5)",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 100,
+      "input_file": "inputs/gravity.i32.bin",
+      "golden_file": "golden/gravity.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": 70801, "z_max": 803608946,
+        "x_min": 49152, "x_max": 803635431,
+        "P_min": 78, "P_max": 122150
+      },
+      "matrices_q16": {
+        "A": [[65536, 32768, 8192], [0, 65536, 32768], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 0.5, 0.125], [0, 1, 0.5], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "silence",
+      "description": "256-step zero-measurement trajectory with exact example_gravity.c T=1.0 model",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 256,
+      "input_file": "inputs/silence.i32.bin",
+      "golden_file": "golden/silence.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": 0, "z_max": 0,
+        "x_min": -435, "x_max": 611658,
+        "P_min": 51, "P_max": 211185
+      },
+      "matrices_q16": {
+        "A": [[65536, 65536, 32768], [0, 65536, 65536], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "impulse",
+      "description": "256-step trajectory with single +100.0 Q16.16 measurement impulse at step 10 (T=1.0 model)",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 256,
+      "input_file": "inputs/impulse.i32.bin",
+      "golden_file": "golden/impulse.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": 0, "z_max": 6553600,
+        "x_min": -528139, "x_max": 4879938,
+        "P_min": 51, "P_max": 211185
+      },
+      "matrices_q16": {
+        "A": [[65536, 65536, 32768], [0, 65536, 65536], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "extreme",
+      "description": "256-step trajectory with alternating +/-100.0 Q16.16 measurements (T=1.0 model)",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 256,
+      "input_file": "inputs/extreme.i32.bin",
+      "golden_file": "golden/extreme.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": -6553600, "z_max": 6553600,
+        "x_min": -13750912, "x_max": 10675485,
+        "P_min": 51, "P_max": 211185
+      },
+      "matrices_q16": {
+        "A": [[65536, 65536, 32768], [0, 65536, 65536], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "long_horizon",
+      "description": "10000-step deterministic noisy sinusoidal tracking (amp=50, period=200 via fix16_sin, xorshift32 noise in [-0.5, +0.5), T=1.0 model)",
+      "api": "kalman_predict_uc + kalman_correct_uc",
+      "num_states": 3,
+      "num_inputs": 0,
+      "num_meas": 1,
+      "steps": 10000,
+      "input_file": "inputs/long_horizon.i32.bin",
+      "golden_file": "golden/long_horizon.i32.bin",
+      "record_layout_i32": 24,
+      "record_fields": ["x_pred[3]", "P_pred[3x3]", "x_corr[3]", "P_corr[3x3]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": -3309363, "z_max": 3307626,
+        "x_min": -3308174, "x_max": 3315458,
+        "P_min": 51, "P_max": 211185
+      },
+      "matrices_q16": {
+        "A": [[65536, 65536, 32768], [0, 65536, 65536], [0, 0, 65536]],
+        "B": [],
+        "Q": [[7, 7, 7], [7, 7, 7], [7, 7, 7]],
+        "H": [[65536, 0, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0], [393216]],
+        "P0": [[32768, 0, 0], [0, 65536, 0], [0, 0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]],
+        "B": [],
+        "Q": [[0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523], [0.000106811523, 0.000106811523, 0.000106811523]],
+        "H": [[1, 0, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0], [6]],
+        "P0": [[0.5, 0, 0], [0, 1, 0], [0, 0, 1]]
+      }
+    },
+    {
+      "name": "controlled_2x1",
+      "description": "2-state 1-input 1-meas constant-velocity model with sinusoidal acceleration control u and noisy position measurements z (256 steps)",
+      "api": "kalman_predict_x + kalman_predict_P + kalman_correct",
+      "num_states": 2,
+      "num_inputs": 1,
+      "num_meas": 1,
+      "steps": 256,
+      "input_file": "inputs/controlled_2x1.i32.bin",
+      "control_input_file": "inputs/controlled_2x1_u.i32.bin",
+      "golden_file": "golden/controlled_2x1.i32.bin",
+      "record_layout_i32": 12,
+      "record_fields": ["x_pred[2]", "P_pred[2x2]", "x_corr[2]", "P_corr[2x2]"],
+      "x_errors_or": 0,
+      "P_errors_or": 0,
+      "ranges_q16": {
+        "z_min": -17858, "z_max": 3458983,
+        "u_min": -131072, "u_max": 131072,
+        "x_min": -3747, "x_max": 3431933,
+        "P_min": 1394, "P_max": 66257
+      },
+      "matrices_q16": {
+        "A": [[65536, 6554], [0, 65536]],
+        "B": [[328], [6554]],
+        "Q": [[66, 0], [0, 66]],
+        "H": [[65536, 0]],
+        "R": [[32768]],
+        "x0": [[0], [0]],
+        "P0": [[65536, 0], [0, 65536]]
+      },
+      "matrices_float": {
+        "A": [[1, 0.100006104], [0, 1]],
+        "B": [[0.00500488281], [0.100006104]],
+        "Q": [[0.00100708008, 0], [0, 0.00100708008]],
+        "H": [[1, 0]],
+        "R": [[0.5]],
+        "x0": [[0], [0]],
+        "P0": [[1, 0], [0, 1]]
+      }
+    }
+  ]
+}

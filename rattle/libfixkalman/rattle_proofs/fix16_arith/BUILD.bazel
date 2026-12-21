@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "fk_fix16",
+    visibility = ["//libfixkalman:__subpackages__"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "fk_fix16_test",
+    size = "small",
+    crate = ":fk_fix16",
+)

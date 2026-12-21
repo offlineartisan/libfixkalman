@@ -1,0 +1,159 @@
+//! C ABI bridge exporting proved Rattle kernels for `libfixkalman`.
+#![targets("x86_64-linux")]
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_add(a: i32, b: i32) -> i32 {
+    fk_fix16::fix16_add(a, b)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_sub(a: i32, b: i32) -> i32 {
+    fk_fix16::fix16_sub(a, b)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_mul(a: i32, b: i32) -> i32 {
+    fk_fix16::fix16_mul(a, b)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_div(a: i32, b: i32) -> i32 {
+    fk_fix16::fix16_div(a, b)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_sqrt(x: i32) -> i32 {
+    fk_fix16::fix16_sqrt(x)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fa16_dot_contiguous(a: &[i32], b: &[i32], n: usize) -> i32 {
+    if n <= a.len() && n <= b.len() {
+        fk_fix16::fa16_dot_contiguous(a, b, n)
+    } else {
+        fk_fix16::FIX16_OVERFLOW
+    }
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_kalman_predict(
+    x: &mut [i32; 64],
+    p: &mut [i32; 64],
+    a: &[i32; 64],
+    q: &[i32; 64],
+    b: &[i32; 64],
+    u: &[i32; 64],
+    n: usize,
+    m_in: usize,
+) -> u8 {
+    if n <= 8 && m_in <= 8 {
+        fk_kalman::kalman_predict(x, p, a, q, b, u, n, m_in)
+    } else {
+        fk_kalman::FIXMATRIX_DIMERR
+    }
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_kalman_correct_joseph(
+    x: &mut [i32; 64],
+    p: &mut [i32; 64],
+    h: &[i32; 64],
+    r_mat: &[i32; 64],
+    z: &[i32; 64],
+    n: usize,
+    m_meas: usize,
+) -> u8 {
+    if n <= 8 && m_meas <= 8 {
+        fk_kalman::kalman_correct_joseph(x, p, h, r_mat, z, n, m_meas)
+    } else {
+        fk_kalman::FIXMATRIX_DIMERR
+    }
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_fix16_div_fast(a: i32, b: i32) -> i32 {
+    fk_opt_kalman::fix16_div_fast(a, b)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_step_block_3x1_opt(
+    x: &mut [i32; 3],
+    p: &mut [i32; 9],
+    a: &[i32; 9],
+    q: &[i32; 9],
+    h: &[i32; 3],
+    r0: i32,
+    zs: &[i32],
+) -> u8 {
+    fk_opt_kalman::step_block_3x1_opt(x, p, a, q, h, r0, zs)
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_step_block_3x1_opt_recorded(
+    x: &mut [i32; 3],
+    p: &mut [i32; 9],
+    a: &[i32; 9],
+    q: &[i32; 9],
+    h: &[i32; 3],
+    r0: i32,
+    zs: &[i32],
+    out: &mut [i32],
+) -> u8 {
+    if zs.len() <= out.len() / 24 {
+        fk_opt_kalman::step_block_3x1_opt_recorded(x, p, a, q, h, r0, zs, out)
+    } else {
+        fk_kalman::FIXMATRIX_DIMERR
+    }
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_step_block_2x1_opt(
+    x: &mut [i32; 2],
+    p: &mut [i32; 4],
+    a: &[i32; 4],
+    b: &[i32; 2],
+    q: &[i32; 4],
+    h: &[i32; 2],
+    r0: i32,
+    us: &[i32],
+    zs: &[i32],
+) -> u8 {
+    if zs.len() <= us.len() {
+        fk_opt_kalman::step_block_2x1_opt(x, p, a, b, q, h, r0, us, zs)
+    } else {
+        fk_kalman::FIXMATRIX_DIMERR
+    }
+}
+
+#[unsafe(no_mangle)]
+#[total]
+pub extern "C" fn fk_step_block_2x1_opt_recorded(
+    x: &mut [i32; 2],
+    p: &mut [i32; 4],
+    a: &[i32; 4],
+    b: &[i32; 2],
+    q: &[i32; 4],
+    h: &[i32; 2],
+    r0: i32,
+    us: &[i32],
+    zs: &[i32],
+    out: &mut [i32],
+) -> u8 {
+    if zs.len() <= us.len() && zs.len() <= out.len() / 12 {
+        fk_opt_kalman::step_block_2x1_opt_recorded(x, p, a, b, q, h, r0, us, zs, out)
+    } else {
+        fk_kalman::FIXMATRIX_DIMERR
+    }
+}

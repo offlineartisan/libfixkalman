@@ -1,0 +1,62 @@
+-- Exact algebraic specifications over ℤ for arbitrary-dimension matrix algebra
+-- and Joseph-form Kalman covariance update:
+--   P⁺ = (I - K H) P (I - K H)ᵀ + K R Kᵀ
+--   P⁻ = A P Aᵀ + Q
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.fk_fix16.specs use fix16_add_z, fix16_sub_z
+from RattleGenerated.Prelude use Bool, cond, eqb, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≡◌, ◌≤ℤ◌
+
+abbrev pub fix16_add_spec : ℤ → ℤ → ℤ
+fix16_add_spec = fix16_add_z
+
+abbrev pub fix16_sub_spec : ℤ → ℤ → ℤ
+fix16_sub_spec = fix16_sub_z
+
+abbrev pub VecZ : Type 0
+VecZ = ℕ → ℤ
+
+abbrev pub MatZ : Type 0
+MatZ = ℕ → ℕ → ℤ
+
+abbrev pub sum_z : ℕ → (ℕ → ℤ) → ℤ
+sum_z zero _ = pos 0
+sum_z (suc n) f = sum_z n f +ℤ f n
+
+abbrev pub mat_id_z : MatZ
+mat_id_z i j = cond (eqb i j) (pos 1) (pos 0)
+
+abbrev pub mat_trans_z : MatZ → MatZ
+mat_trans_z a i j = a j i
+
+abbrev pub mat_add_z : MatZ → MatZ → MatZ
+mat_add_z a b i j = a i j +ℤ b i j
+
+abbrev pub mat_sub_z : MatZ → MatZ → MatZ
+mat_sub_z a b i j = a i j -ℤ b i j
+
+abbrev pub mat_mul_z : ℕ → MatZ → MatZ → MatZ
+mat_mul_z k a b i j = sum_z k (λ t. a i t *ℤ b t j)
+
+abbrev pub mat_vec_z : ℕ → MatZ → VecZ → VecZ
+mat_vec_z k a v i = sum_z k (λ t. a i t *ℤ v t)
+
+abbrev pub congruence_z : ℕ → MatZ → MatZ → MatZ
+congruence_z k a m = mat_mul_z k (mat_mul_z k a m) (mat_trans_z a)
+
+abbrev pub predict_cov_z : ℕ → MatZ → MatZ → MatZ → MatZ
+predict_cov_z n a p q = mat_add_z (congruence_z n a p) q
+
+abbrev pub joseph_cov_z : ℕ → ℕ → MatZ → MatZ → MatZ → MatZ → MatZ
+joseph_cov_z n m p k h r =
+    let f = mat_sub_z mat_id_z (mat_mul_z m k h) in
+    mat_add_z (congruence_z n f p) (congruence_z m k r)
+
+abbrev pub IsSymmetricZ : ℕ → MatZ → Type 0
+IsSymmetricZ n m = (i j : ℕ) → i < n → j < n → m i j ≡ m j i
+
+abbrev pub quad_form_z : ℕ → MatZ → VecZ → ℤ
+quad_form_z n m v = sum_z n (λ i. sum_z n (λ j. v i *ℤ (m i j *ℤ v j)))
+
+abbrev pub IsPsdZ : ℕ → MatZ → Type 0
+IsPsdZ n m = (v : VecZ) → pos 0 ≤ℤ quad_form_z n m v

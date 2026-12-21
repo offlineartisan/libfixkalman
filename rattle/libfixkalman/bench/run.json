@@ -1,0 +1,93 @@
+{
+  "cpu": "AMD Ryzen 9 7900X3D 12-Core Processor",
+  "logical_cpu": 0,
+  "rounds": 15,
+  "seed": 42,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "git_commit": "14de1df4f05202a6ff4996af5f0cdbc3d378bc7e",
+  "library_so_sha256": "17a5f84cb0ca19bce48a59aecb849197660cb6da7e01503fbdd01c568ab33557",
+  "parity_bytes": 1057056,
+  "parity_sha256": "2fe17031574ad36e25984207e5a7bf70596d19607e990cf7f183b83ddc6cc177",
+  "summary": {
+    "fix16_arith": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 24.015,
+        "p99_ns_per_op": 24.285,
+        "min_ns_per_op": 23.744
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 18.924,
+        "p99_ns_per_op": 19.213,
+        "min_ns_per_op": 18.698
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 17.684,
+        "p99_ns_per_op": 17.866,
+        "min_ns_per_op": 17.428
+      },
+      "rattle_opt_speedup": 1.269,
+      "backport_speedup": 1.358,
+      "backport_capture_pct": 124.4
+    },
+    "step_3x1": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 352.459,
+        "p99_ns_per_op": 384.79,
+        "min_ns_per_op": 346.735
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 82.944,
+        "p99_ns_per_op": 84.035,
+        "min_ns_per_op": 82.517
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 85.747,
+        "p99_ns_per_op": 91.966,
+        "min_ns_per_op": 85.058
+      },
+      "rattle_opt_speedup": 4.249,
+      "backport_speedup": 4.11,
+      "backport_capture_pct": 99.0
+    },
+    "step_2x1": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 255.583,
+        "p99_ns_per_op": 287.303,
+        "min_ns_per_op": 250.402
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 49.067,
+        "p99_ns_per_op": 49.954,
+        "min_ns_per_op": 48.707
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 50.352,
+        "p99_ns_per_op": 58.281,
+        "min_ns_per_op": 50.065
+      },
+      "rattle_opt_speedup": 5.209,
+      "backport_speedup": 5.076,
+      "backport_capture_pct": 99.4
+    },
+    "e2e_all7": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 371.506,
+        "p99_ns_per_op": 445.311,
+        "min_ns_per_op": 366.958
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 95.411,
+        "p99_ns_per_op": 96.387,
+        "min_ns_per_op": 94.737
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 95.596,
+        "p99_ns_per_op": 147.27,
+        "min_ns_per_op": 94.764
+      },
+      "rattle_opt_speedup": 3.894,
+      "backport_speedup": 3.886,
+      "backport_capture_pct": 99.9
+    }
+  }
+}

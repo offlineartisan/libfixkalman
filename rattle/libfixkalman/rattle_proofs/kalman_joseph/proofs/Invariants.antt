@@ -1,0 +1,134 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fk_kalman.crate.given use
+    kalman_correct_joseph-given, kalman_predict-given, mat_add-given, mat_cholesky-given,
+    mat_invert_lt-given, mat_mul-given, mat_mul_add-given, mat_mul_bt-given, mat_mul_sub-given,
+    mat_sub-given
+from Rattle.fk_kalman.specs use fix16_add_spec, fix16_sub_spec
+from RattleGenerated.Prelude use pos, ⊤, ◌≡◌
+from native.List use get_or
+
+abbrev pub mat_add {𝓁} : mat_add-given {𝓁, _}
+mat_add = record {
+  add_r = λ now.
+    (now.r ≤ now.rows)
+    × ((rr cc : ℕ) → rr < now.r → cc < now.cols
+        → get_or now.out.old (rr * 8 + cc) (pos 0)
+          ≡ fix16_add_spec (get_or now.a.now (rr * 8 + cc) (pos 0)) (get_or now.b.now (rr * 8 + cc) (pos 0)));
+  add_r-measure = λ now. now.rows - now.r;
+  add_c = λ now.
+    (now.c ≤ now.cols)
+    × ((rr cc : ℕ) → rr < now.r → cc < now.cols
+        → get_or now.out.old (rr * 8 + cc) (pos 0)
+          ≡ fix16_add_spec (get_or now.a.now (rr * 8 + cc) (pos 0)) (get_or now.b.now (rr * 8 + cc) (pos 0)))
+    × ((cc : ℕ) → cc < now.c
+        → get_or now.out.old (now.r * 8 + cc) (pos 0)
+          ≡ fix16_add_spec (get_or now.a.now (now.r * 8 + cc) (pos 0)) (get_or now.b.now (now.r * 8 + cc) (pos 0)));
+  add_c-measure = λ now. now.cols - now.c;
+}
+
+abbrev pub mat_sub {𝓁} : mat_sub-given {𝓁, _}
+mat_sub = record {
+  sub_r = λ now.
+    (now.r ≤ now.rows)
+    × ((rr cc : ℕ) → rr < now.r → cc < now.cols
+        → get_or now.out.old (rr * 8 + cc) (pos 0)
+          ≡ fix16_sub_spec (get_or now.a.now (rr * 8 + cc) (pos 0)) (get_or now.b.now (rr * 8 + cc) (pos 0)));
+  sub_r-measure = λ now. now.rows - now.r;
+  sub_c = λ now.
+    (now.c ≤ now.cols)
+    × ((rr cc : ℕ) → rr < now.r → cc < now.cols
+        → get_or now.out.old (rr * 8 + cc) (pos 0)
+          ≡ fix16_sub_spec (get_or now.a.now (rr * 8 + cc) (pos 0)) (get_or now.b.now (rr * 8 + cc) (pos 0)))
+    × ((cc : ℕ) → cc < now.c
+        → get_or now.out.old (now.r * 8 + cc) (pos 0)
+          ≡ fix16_sub_spec (get_or now.a.now (now.r * 8 + cc) (pos 0)) (get_or now.b.now (now.r * 8 + cc) (pos 0)));
+  sub_c-measure = λ now. now.cols - now.c;
+}
+
+abbrev pub mat_mul {𝓁} : mat_mul-given {𝓁, _}
+mat_mul = record {
+  mul_r = λ now. now.r ≤ now.a_rows;
+  mul_r-measure = λ now. now.a_rows - now.r;
+  mul_c = λ now. now.c ≤ now.b_cols;
+  mul_c-measure = λ now. now.b_cols - now.c;
+}
+
+abbrev pub mat_mul_bt {𝓁} : mat_mul_bt-given {𝓁, _}
+mat_mul_bt = record {
+  mbt_r = λ now. now.r ≤ now.a_rows;
+  mbt_r-measure = λ now. now.a_rows - now.r;
+  mbt_c = λ now. now.c ≤ now.b_rows;
+  mbt_c-measure = λ now. now.b_rows - now.c;
+}
+
+abbrev pub mat_mul_add {𝓁} : mat_mul_add-given {𝓁, _}
+mat_mul_add = record {
+  madd_r = λ now. now.r ≤ now.a_rows;
+  madd_r-measure = λ now. now.a_rows - now.r;
+  madd_c = λ now. now.c ≤ now.b_cols;
+  madd_c-measure = λ now. now.b_cols - now.c;
+}
+
+abbrev pub mat_mul_sub {𝓁} : mat_mul_sub-given {𝓁, _}
+mat_mul_sub = record {
+  msub_r = λ now. now.r ≤ now.a_rows;
+  msub_r-measure = λ now. now.a_rows - now.r;
+  msub_c = λ now. now.c ≤ now.b_cols;
+  msub_c-measure = λ now. now.b_cols - now.c;
+}
+
+abbrev pub mat_cholesky {𝓁} : mat_cholesky-given {𝓁, _}
+mat_cholesky = record {
+  chol_copy = λ now. now.k ≤ 64;
+  chol_copy-measure = λ now. 64 - now.k;
+  chol_j = λ now.
+    (now.j ≤ now.n)
+    × ((jj ii : ℕ) → jj < now.j → jj < ii → ii < now.n
+        → get_or now.out.old (jj * 8 + ii) (pos 0) ≡ pos 0);
+  chol_j-measure = λ now. now.n - now.j;
+  chol_i = λ now.
+    (now.j < now.i) × (now.i ≤ now.n)
+    × ((jj ii : ℕ) → jj < now.j → jj < ii → ii < now.n
+        → get_or now.out.old (jj * 8 + ii) (pos 0) ≡ pos 0)
+    × ((ii : ℕ) → now.j < ii → ii < now.i
+        → get_or now.out.old (now.j * 8 + ii) (pos 0) ≡ pos 0);
+  chol_i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub mat_invert_lt {𝓁} : mat_invert_lt-given {𝓁, _}
+mat_invert_lt = record {
+  inv_zero = λ now.
+    (now.z ≤ 64)
+    × ((k : ℕ) → k < now.z → get_or now.out.old k (pos 0) ≡ pos 0);
+  inv_zero-measure = λ now. 64 - now.z;
+  inv_j = λ now.
+    (now.j ≤ now.n)
+    × ((ii jj : ℕ) → ii < now.n → jj < now.n
+        → get_or now.out.old (ii * 8 + jj) (pos 0) ≡ get_or now.out.old (jj * 8 + ii) (pos 0));
+  inv_j-measure = λ now. now.n - now.j;
+  inv_fwd = λ now.
+    (now.j ≤ now.i) × (now.i ≤ now.n)
+    × ((ii jj : ℕ) → ii < now.n → jj < now.n
+        → get_or now.out.old (ii * 8 + jj) (pos 0) ≡ get_or now.out.old (jj * 8 + ii) (pos 0));
+  inv_fwd-measure = λ now. now.n - now.i;
+  inv_bwd = λ now.
+    (now.rem ≤ now.n - now.j)
+    × ((ii jj : ℕ) → ii < now.n → jj < now.n
+        → get_or now.out.old (ii * 8 + jj) (pos 0) ≡ get_or now.out.old (jj * 8 + ii) (pos 0));
+  inv_bwd-measure = λ now. now.rem;
+}
+
+abbrev pub kalman_predict {𝓁} : kalman_predict-given {𝓁, _}
+kalman_predict = record {
+  pred_cx = λ now. now.r ≤ now.n;
+  pred_cx-measure = λ now. now.n - now.r;
+}
+
+abbrev pub kalman_correct_joseph {𝓁} : kalman_correct_joseph-given {𝓁, _}
+kalman_correct_joseph = record {
+  corr_id = λ now. now.d ≤ now.n;
+  corr_id-measure = λ now. now.n - now.d;
+}

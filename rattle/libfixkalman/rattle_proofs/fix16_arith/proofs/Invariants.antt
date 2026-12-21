@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fk_fix16.crate.given use
+    fa16_dot_contiguous-given, fa16_dot_strided-given, fix16_div-given, fix16_sqrt-given
+from Rattle.fk_fix16.specs use dot_wrap_z
+from RattleGenerated.Prelude use length, pos, ⊤, ◌≡◌
+
+abbrev pub fix16_div {𝓁} : fix16_div-given {𝓁, _}
+fix16_div = record {
+  div_shift = λ now. (1 ≤ now.divider) × (now.rem_bits ≤ 18);
+  div_shift-measure = λ now. now.rem_bits;
+  div_main = λ now. (1 ≤ now.divider) × (now.rem_bits ≤ 18);
+  div_main-measure = λ now. now.rem_bits;
+}
+
+abbrev pub fix16_sqrt {𝓁} : fix16_sqrt-given {𝓁, _}
+fix16_sqrt = record {
+  sqrt_init = λ now. (now.in_value ≡ pos 0 → now.num ≡ 0 × now.result ≡ 0);
+  sqrt_init-measure = λ now. now.bit;
+  loop-n = λ now. (now.in_value ≡ pos 0 → now.num ≡ 0 × now.result ≡ 0 × (now.n ≡ 0 → now.bit ≡ 0));
+  sqrt_step = λ now. (now.in_value ≡ pos 0 → now.num ≡ 0 × now.result ≡ 0);
+  sqrt_step-measure = λ now. now.bit;
+}
+
+abbrev pub fa16_dot_contiguous {𝓁} : fa16_dot_contiguous-given {𝓁, _}
+fa16_dot_contiguous = record {
+  dot = λ now. (now.i ≤ now.n) × (now.sum ≡ dot_wrap_z now.a.now now.b.now now.i);
+  dot-measure = λ now. now.n - now.i;
+}
+
+abbrev pub fa16_dot_strided {𝓁} : fa16_dot_strided-given {𝓁, _}
+fa16_dot_strided = record {
+  sdot = λ now. now.i ≤ now.n;
+  sdot-measure = λ now. now.n - now.i;
+}

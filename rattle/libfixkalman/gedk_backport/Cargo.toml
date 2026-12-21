@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["libfixkalman"]
+
+[workspace.dependencies]
+gedk = { path = "/home/offlineartisan/.t3/projects/gedk/crates/gedk", default-features = false }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
